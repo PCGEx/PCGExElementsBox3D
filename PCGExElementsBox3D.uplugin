@@ -1,0 +1,42 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1",
+  "FriendlyName": "PCGEx + Box3D",
+  "Description": "PCG Extended Toolkit Box3D module: rigid body simulation inside PCG graphs. Beta / experimental.",
+  "Category": "PCG",
+  "CreatedBy": "Timothé Lapetite",
+  "CreatedByURL": "https://github.com/PCGEx",
+  "DocsURL": "https://pcgex.gitbook.io/pcgex",
+  "SupportURL": "https://discord.gg/mde2vC5gbE",
+  "CanContainContent": true,
+  "EngineVersion": "5.8.0",
+  "IsBetaVersion": true,
+  "IsExperimentalVersion": true,
+  "Installed": false,
+  "Modules": [
+    {
+      "Name": "PCGExElementsBox3D",
+      "Type": "Runtime",
+      "LoadingPhase": "Default",
+      "PlatformAllowList": [
+        "Win64",
+        "Mac",
+        "IOS",
+        "Android",
+        "Linux",
+        "LinuxArm64"
+      ]
+    }
+  ],
+  "Plugins": [
+    {
+      "Name": "PCG",
+      "Enabled": true
+    },
+    {
+      "Name": "PCGExtendedToolkit",
+      "Enabled": true
+    }
+  ]
+}
