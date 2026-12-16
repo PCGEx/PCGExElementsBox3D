@@ -21,7 +21,7 @@ Box3D is open source, under the MIT license. An unmodified copy ships with the p
 
 ### Why not Chaos?
 
-Chaos simulates your game world as you play. This plugin needs the opposite: a private world that is created inside a node, runs to the end at once, and disappears, with no actors or components involved. Box3D is a small standalone library designed to be used that way. Any PCG point can have any simulation shape or data set-up in the PCG graph.
+Chaos simulates your game world as you play. This plugin needs the opposite: a private world that is created inside a node, runs to the end at once, and disappears, with no actors or components involved. Box3D is a small standalone library designed to be used that way : any PCG point can have any simulation shape or data set-up in the PCG graph, with any simulation setting driven by attributes.
 
 ## What it does
 
