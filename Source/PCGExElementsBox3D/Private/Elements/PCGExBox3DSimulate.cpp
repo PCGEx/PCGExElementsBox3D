@@ -55,59 +55,9 @@ PCGEX_ELEMENT_BATCH_POINT_IMPL_ADV(Box3DSimulate)
 
 #pragma region FPCGExBox3DSimulateElement
 
-void FPCGExBox3DSimulateContext::RegisterAssetDependencies()
+void FPCGExBox3DSimulateElement::Customize(const UPCGExBox3DSimulateSettings& InSettings, PCGExBox3D::FRunnerSettings& OutRunnerSettings) const
 {
-	FPCGExPointsProcessorContext::RegisterAssetDependencies();
-	Runner->AddAssetDependencies();
-}
-
-bool FPCGExBox3DSimulateElement::CanExecuteOnlyOnMainThread(FPCGContext* Context) const
-{
-	if (!Context || Context->CurrentPhase != EPCGExecutionPhase::PrepareData)
-	{
-		return false;
-	}
-
-	const UPCGExBox3DSimulateSettings* Settings = Context->GetInputSettings<UPCGExBox3DSimulateSettings>();
-	return PCGExBox3D::FRunner::NeedsGameThread(Context, Settings->Collision, Settings->GetMainInputPin());
-}
-
-bool FPCGExBox3DSimulateElement::Boot(FPCGExContext* InContext) const
-{
-	if (!FPCGExPointsProcessorElement::Boot(InContext))
-	{
-		return false;
-	}
-
-	PCGEX_CONTEXT_AND_SETTINGS(Box3DSimulate)
-
-	Context->Runner = MakeShared<PCGExBox3D::FRunner>(Context);
-	if (!Context->Runner->Boot(
-		Context->MainPoints.ToSharedRef(), Settings->Collision, Settings->Colliders, Settings->Simulation, Settings->Outputs,
-		/*bTrackContacts=*/Settings->bPruneUntouched))
-	{
-		return false;
-	}
-
-	Context->Runner->UseTensors(Settings->Tensors);
-	return !Settings->bWriteTrajectories || Context->Runner->RecordTrajectories(Settings->Trajectories);
-}
-
-void FPCGExBox3DSimulateElement::PostLoadAssetsDependencies(FPCGExContext* InContext) const
-{
-	FPCGExPointsProcessorElement::PostLoadAssetsDependencies(InContext);
-
-	PCGEX_CONTEXT(Box3DSimulate)
-	Context->Runner->FinishCollision();
-}
-
-void FPCGExBox3DSimulateElement::RequestDynamicDependencies(FPCGExContext* InContext, const UPCGExSettings* InSettings) const
-{
-	PCGEX_CONTEXT(Box3DSimulate)
-	if (Context->Runner)
-	{
-		Context->DynamicDependencies.Append(Context->Runner->PrepareSurfaces());
-	}
+	OutRunnerSettings.bTrackContacts = InSettings.bPruneUntouched;
 }
 
 bool FPCGExBox3DSimulateElement::AdvanceWork(FPCGExContext* InContext, const UPCGExSettings* InSettings) const
@@ -158,8 +108,8 @@ namespace PCGExBox3DSimulate
 
 		PCGEX_INIT_IO(PointDataFacade->Source, Settings->GetMainDataInitializationPolicy())
 
-		PointBodies = MakeShared<PCGExBox3D::FPointBodies>(PointDataFacade);
-		if (!PointBodies->Init(Settings->Body, Settings->Outputs) || !Context->Runner->InitTensors(*PointBodies))
+		PointBodies = Context->Runner->MakeBodies(PointDataFacade);
+		if (!PointBodies)
 		{
 			return false;
 		}
@@ -217,9 +167,6 @@ namespace PCGExBox3DSimulate
 
 	void FBatch::CompleteWork()
 	{
-		const UPCGExBox3DSimulateSettings* Settings = ExecutionContext->GetInputSettings<UPCGExBox3DSimulateSettings>();
-		check(Settings)
-
 		TArray<TSharedRef<PCGExBox3D::FPointBodies>> Inputs;
 		Inputs.Reserve(Processors.Num());
 		for (int32 i = 0; i < Processors.Num(); i++)
@@ -230,7 +177,7 @@ namespace PCGExBox3DSimulate
 			}
 		}
 
-		GetContext<FPCGExBox3DSimulateContext>()->Runner->Start(TaskManager, MoveTemp(Inputs), Settings->WorldScope);
+		GetContext<FPCGExBox3DSimulateContext>()->Runner->Start(TaskManager, MoveTemp(Inputs));
 	}
 }
 

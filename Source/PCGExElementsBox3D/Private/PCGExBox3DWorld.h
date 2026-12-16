@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 #include "Box3D/Box3DLibrary.h"
 #include "Tasks/Task.h"
+#include "Templates/Function.h"
 
 namespace PCGExBox3D
 {
@@ -14,7 +15,7 @@ namespace PCGExBox3D
 
 	/**
 	 * Owns one Box3D world. Separate worlds can be filled, stepped and read on different threads at the same time.
-	 * Box3D only allows B3_MAX_WORLDS at once: check IsValid.
+	 * Box3D only allows B3_MAX_WORLDS at once: past that, the constructor waits for another world to go.
 	 *
 	 * With more than one worker in the definition, steps share their work through Unreal's tasks instead of Box3D's own
 	 * threads. The calling thread counts as one, and can do all of the work alone, so a busy task graph only makes it slower.
@@ -23,7 +24,8 @@ namespace PCGExBox3D
 	class FWorld
 	{
 	public:
-		explicit FWorld(const b3WorldDef& InDef);
+		/** Invalid only if it had to wait, and InGiveUp returned true meanwhile. */
+		FWorld(const b3WorldDef& InDef, TFunctionRef<bool()> InGiveUp);
 		~FWorld();
 
 		FWorld(const FWorld&) = delete;

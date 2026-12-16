@@ -16,6 +16,11 @@ class UPCGSurfaceData;
 struct FPCGContext;
 struct FPCGExContext;
 
+namespace PCGExData
+{
+	class FPointIOCollection;
+}
+
 namespace PCGExBox3D
 {
 	class FCollisionResolver;
@@ -48,10 +53,11 @@ namespace PCGExBox3D
 		void Resolve(FPCGExContext* InContext, FCollisionResolver& InOutResolver);
 
 		/**
-		 * Decides where each surface is read: around InPointBounds, by InMargin plus the height points can fall from, since a
-		 * pile spreads about as far as it drops. Call after Gather.
+		 * Decides where each surface is read: around the valid points, by InMargin plus the height they can fall from, since a pile
+		 * spreads about as far as it drops. Inputs that are far apart get their own area, so that what is between them costs
+		 * nothing. Call after Gather.
 		 */
-		void SetSurfaceAreas(const FBox& InPointBounds, double InMargin);
+		void SetSurfaceAreas(const PCGExData::FPointIOCollection& InPoints, double InMargin, double InResolution);
 
 		/** Asks the surfaces to load what reading them needs. Wait on the returned tasks before Bake. */
 		TArray<uint64> PrepareSurfaces(FPCGExContext* InContext) const;
@@ -70,8 +76,8 @@ namespace PCGExBox3D
 			TArray<FTransform> Transforms;
 		};
 
-		/** An asset can be captured once per preference. */
-		using FAssetKey = TPair<const UBodySetup*, ECollisionPreference>;
+		/** The body setup, or the component if it has its own collision. Can be captured once per preference. */
+		using FAssetKey = TPair<const UObject*, ECollisionPreference>;
 
 		struct FPoints
 		{
@@ -88,12 +94,12 @@ namespace PCGExBox3D
 		{
 			const UPCGSurfaceData* Data = nullptr;
 
-			/** In world space. Only X and Y matter. */
-			FBox Area = FBox(ForceInit);
+			/** In world space. Only X and Y matter. They do not overlap. */
+			TArray<FBox> Areas;
 		};
 
-		/** INDEX_NONE if the asset has no collision. Game thread. */
-		int32 CaptureAsset(const UBodySetup* InBodySetup, ECollisionPreference InPreference, TMap<FAssetKey, int32>& InOutCaptured);
+		/** INDEX_NONE if InCapture finds no collision. Only calls it once per key. */
+		int32 CaptureAsset(const FAssetKey& InKey, TFunctionRef<bool(FGeometrySource&)> InCapture, TMap<FAssetKey, int32>& InOutCaptured);
 
 		bool GatherPrimitive(const UPCGPrimitiveData* InData, TMap<FAssetKey, int32>& InOutCaptured);
 		void GatherCollision(const UPCGCollisionWrapperData* InData, TMap<FAssetKey, int32>& InOutCaptured);

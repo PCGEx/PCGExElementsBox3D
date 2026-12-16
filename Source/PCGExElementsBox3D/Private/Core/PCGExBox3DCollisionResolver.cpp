@@ -10,7 +10,6 @@
 #include "UDynamicMesh.h"
 #include "Async/ParallelFor.h"
 #include "Components/DynamicMeshComponent.h"
-#include "Components/InstancedStaticMeshComponent.h"
 #include "Core/PCGExAssetCollection.h"
 #include "Core/PCGExBox3DGeometry.h"
 #include "Core/PCGExBox3DGeometrySource.h"
@@ -109,20 +108,20 @@ namespace PCGExBox3D
 		}
 	}
 
-	EPCGExBox3DShape GetBoundsShape(const EPCGExBox3DFallback InShape)
+	EShape GetBoundsShape(const EPCGExBox3DFallback InShape)
 	{
 		switch (InShape)
 		{
 		case EPCGExBox3DFallback::Sphere:
-			return EPCGExBox3DShape::Sphere;
+			return EShape::Sphere;
 		case EPCGExBox3DFallback::Capsule:
-			return EPCGExBox3DShape::Capsule;
+			return EShape::Capsule;
 		default:
 			ensureMsgf(false, TEXT("Unknown collision shape, using a box."));
 			[[fallthrough]];
 		case EPCGExBox3DFallback::LeaveOut:
 		case EPCGExBox3DFallback::Box:
-			return EPCGExBox3DShape::Box;
+			return EShape::Box;
 		}
 	}
 
@@ -255,9 +254,14 @@ namespace PCGExBox3D
 			}
 
 			Input.Matches.Add(i);
-			if (Source.Type == EPCGExBox3DSourceType::MeshPath && !bInColliders)
+
+			// Staging attributes are left for whatever spawns the points.
+			if (!bInColliders && Source.Type != EPCGExBox3DSourceType::Staged)
 			{
-				Context->AddConsumableAttributeName(Source.MeshAttributeName);
+				for (const FName Name : Source.GetAttributeNames())
+				{
+					Context->AddConsumableAttributeName(CollisionResolver::FindAttribute(InPoints->GetIn(), Name));
+				}
 			}
 		}
 
@@ -550,31 +554,9 @@ namespace PCGExBox3D
 					}
 
 					FGeometrySource Own;
-					if (!Own.Capture(Component->GetBodySetup(), Preference))
+					if (Own.Capture(Component, Preference))
 					{
-						UDynamicMeshComponent* DynamicMesh = Cast<UDynamicMeshComponent>(Component);
-						Own.bWrapMeshes = InEntry.bMoving;
-						if (!DynamicMesh || !Own.AppendDynamicMesh(DynamicMesh->GetDynamicMesh()))
-						{
-							continue;
-						}
-					}
-
-					if (const UInstancedStaticMeshComponent* Instances = Cast<UInstancedStaticMeshComponent>(Component))
-					{
-						const int32 NumInstances = Instances->GetInstanceCount();
-						for (int32 i = 0; i < NumInstances; i++)
-						{
-							FTransform Transform;
-							if (Instances->GetInstanceTransform(i, Transform, /*bWorldSpace=*/true))
-							{
-								Result->Append(Own, Transform, Origin);
-							}
-						}
-					}
-					else
-					{
-						Result->Append(Own, Component->GetComponentTransform(), Origin);
+						ForEachPlacement(Component, [&](const FTransform& Transform) { Result->Append(Own, Transform, Origin); });
 					}
 				}
 				return Result->IsEmpty() ? nullptr : Result;

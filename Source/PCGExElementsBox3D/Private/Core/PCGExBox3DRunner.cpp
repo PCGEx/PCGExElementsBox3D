@@ -7,285 +7,17 @@
 #include "PCGExCoreMacros.h"
 #include "PCGExLog.h"
 #include "PCGModule.h"
-#include "Clusters/PCGExClustersHelpers.h"
+#include "Core/PCGExBox3DCollisionResolver.h"
+#include "Core/PCGExBox3DTrajectories.h"
 #include "Core/PCGExContext.h"
 #include "Core/PCGExMT.h"
 #include "Core/PCGExTensorFactoryProvider.h"
-#include "Core/PCGExTensorHandler.h"
 #include "Data/PCGBasePointData.h"
 #include "Data/PCGExData.h"
 #include "Data/PCGExPointIO.h"
-#include "Details/PCGExSettingsDetails.h"
-#include "Helpers/PCGExMetaHelpers.h"
-#include "Helpers/PCGExPointArrayDataHelpers.h"
-#include "Paths/PCGExPathsHelpers.h"
 
 namespace PCGExBox3D
 {
-#pragma region FPointBodies
-
-	FPointBodies::FPointBodies(const TSharedRef<PCGExData::FFacade>& InFacade)
-		: Facade(InFacade)
-	{
-	}
-
-	FAxes GetAxes(const FVector& InValue)
-	{
-		return {InValue.X != 0, InValue.Y != 0, InValue.Z != 0};
-	}
-
-	int32 FPointBodies::GetIOIndex() const
-	{
-		return Facade->Source->IOIndex;
-	}
-
-	bool FPointBodies::Init(const FPCGExBox3DBodyDetails& InBody, const FPCGExBox3DOutputDetails& InOutputs)
-	{
-		Details = &InBody;
-
-#define PCGEX_BOX3D_INIT_VALUE(_NAME) _NAME = InBody._NAME.GetValueSetting(); if (!_NAME->Init(Facade)) { return false; }
-		PCGEX_BOX3D_INIT_VALUE(Density)
-		PCGEX_BOX3D_INIT_VALUE(Friction)
-		PCGEX_BOX3D_INIT_VALUE(Restitution)
-		PCGEX_BOX3D_INIT_VALUE(GravityScale)
-		PCGEX_BOX3D_INIT_VALUE(LinearVelocity)
-		PCGEX_BOX3D_INIT_VALUE(AngularVelocity)
-		PCGEX_BOX3D_INIT_VALUE(LockPosition)
-		PCGEX_BOX3D_INIT_VALUE(LockRotation)
-
-		PCGEX_BOX3D_INIT_VALUE(RollingResistance)
-#undef PCGEX_BOX3D_INIT_VALUE
-
-		// New points next to settled ones have no reason to carry the attribute, so not having it is not an error.
-		StartAsleep = InBody.StartAsleep.GetValueSetting(/*bQuiet=*/true);
-		if (!StartAsleep->Init(Facade))
-		{
-			StartAsleep.Reset();
-		}
-
-#define PCGEX_BOX3D_INIT_WRITER(_NAME, _TYPE) \
-		if (InOutputs.bWrite##_NAME) { _NAME##Writer = Facade->GetWritable<_TYPE>(InOutputs._NAME##AttributeName, _TYPE{}, true, PCGExData::EBufferInit::New); }
-		PCGEX_FOREACH_FIELD_BOX3D_OUTPUT(PCGEX_BOX3D_INIT_WRITER)
-#undef PCGEX_BOX3D_INIT_WRITER
-
-		Facade->GetOut()->AllocateProperties(EPCGPointNativeProperties::Transform);
-
-		Bodies.SetNum(Facade->GetNum());
-		return true;
-	}
-
-	bool FPointBodies::InitTensors(FPCGExContext* InContext, const FPCGExBox3DTensorDetails& InDetails, const TArray<TObjectPtr<const UPCGExTensorFactoryData>>& InFactories)
-	{
-		Strength = InDetails.Strength.GetValueSetting();
-		if (!Strength->Init(Facade))
-		{
-			return false;
-		}
-		Strengths.SetNumZeroed(Facade->GetNum());
-
-		TensorsHandler = MakeShared<PCGExTensor::FTensorsHandler>(InDetails.Sampling);
-		return TensorsHandler->Init(InContext, InFactories, Facade);
-	}
-
-	FVector FPointBodies::GetAcceleration(const int32 InIndex, const FTransform& InTransform) const
-	{
-		if (Strengths[InIndex] == 0)
-		{
-			return FVector::ZeroVector;
-		}
-
-		bool bSuccess = false;
-		const PCGExTensor::FTensorSample Sample = TensorsHandler->Sample(InIndex, InTransform, bSuccess);
-		return bSuccess ? Sample.DirectionAndSize * Strengths[InIndex] : FVector::ZeroVector;
-	}
-
-	void FPointBodies::Read(const PCGExMT::FScope& Scope)
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FPointBodies::Read);
-
-		const UPCGBasePointData* InPointData = Facade->GetIn();
-		const TConstPCGValueRange<FTransform> Transforms = InPointData->GetConstTransformValueRange();
-		const TConstPCGValueRange<FVector> BoundsMin = InPointData->GetConstBoundsMinValueRange();
-		const TConstPCGValueRange<FVector> BoundsMax = InPointData->GetConstBoundsMaxValueRange();
-
-		int32 LocalNumInvalid = 0;
-
-		PCGEX_SCOPE_LOOP(Index)
-		{
-			const FTransform& Transform = Transforms[Index];
-
-			FBody& Body = Bodies[Index];
-			Body.Set(Transform, BoundsMin[Index], BoundsMax[Index]);
-			Body.Scale = Transform.GetScale3D();
-
-			Body.Density = Density->Read(Index);
-			Body.Friction = Friction->Read(Index);
-			Body.Restitution = Restitution->Read(Index);
-			Body.GravityScale = GravityScale->Read(Index);
-			Body.LinearVelocity = LinearVelocity->Read(Index);
-			Body.AngularVelocity = AngularVelocity->Read(Index);
-			Body.LockedPosition = GetAxes(LockPosition->Read(Index));
-			Body.LockedRotation = GetAxes(LockRotation->Read(Index));
-			Body.bStartAsleep = StartAsleep && StartAsleep->Read(Index);
-			Body.RollingResistance = RollingResistance->Read(Index);
-
-			if (Strength)
-			{
-				Strengths[Index] = Strength->Read(Index);
-			}
-
-			if (InitialTransformWriter)
-			{
-				InitialTransformWriter->SetValue(Index, Transform);
-			}
-
-			if (!Body.IsValid())
-			{
-				LocalNumInvalid++;
-			}
-		}
-
-		NumInvalid += LocalNumInvalid;
-	}
-
-	void FPointBodies::ReportInvalid(FPCGExContext* InContext) const
-	{
-		if (NumInvalid > 0)
-		{
-			PCGEX_LOG_INVALID_INPUT(
-				InContext,
-				FText::Format(FTEXT("{0} point(s) have a transform, bounds or body property that is not a finite number. They are left out of the simulation."), FText::AsNumber(NumInvalid.load())));
-		}
-	}
-
-	TArray<double> FPointBodies::ApplyResults()
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FPointBodies::ApplyResults);
-
-		const TPCGValueRange<FTransform> OutTransforms = Facade->GetOut()->GetTransformValueRange(false);
-
-		TArray<double> Distances;
-		Distances.SetNumZeroed(Bodies.Num());
-
-#define PCGEX_BOX3D_WRITE(_NAME, _VALUE) if (_NAME##Writer) { _NAME##Writer->SetValue(i, _VALUE); }
-
-		PCGEX_PARALLEL_FOR(
-			Bodies.Num(),
-
-			const FBody& Body = Bodies[i];
-			FTransform& Transform = OutTransforms[i];
-
-			double Rotation = 0;
-			if (Body.IsSimulated())
-			{
-				Distances[i] = FVector::Dist(Transform.GetLocation(), Body.Location);
-				Rotation = FMath::RadiansToDegrees(Transform.GetRotation().GetNormalized().AngularDistance(Body.Rotation));
-				Transform.SetLocation(Body.Location);
-				Transform.SetRotation(Body.Rotation);
-			}
-
-			PCGEX_BOX3D_WRITE(Settled, Body.bSettled)
-			PCGEX_BOX3D_WRITE(SettleTime, Body.SettleTime)
-			PCGEX_BOX3D_WRITE(Distance, Distances[i])
-			PCGEX_BOX3D_WRITE(Rotation, Rotation)
-			PCGEX_BOX3D_WRITE(RestsOnCollider, Body.bRestsOnCollider)
-			PCGEX_BOX3D_WRITE(RestsOnPoint, Body.bRestsOnBody)
-			PCGEX_BOX3D_WRITE(TouchedCollider, Body.bTouchedCollider)
-			PCGEX_BOX3D_WRITE(TouchedPoint, Body.bTouchedBody)
-			PCGEX_BOX3D_WRITE(ImpactSpeed, Body.MaxImpactSpeed)
-			PCGEX_BOX3D_WRITE(LinearVelocity, Body.EndLinearVelocity)
-			PCGEX_BOX3D_WRITE(AngularVelocity, Body.EndAngularVelocity)
-			PCGEX_BOX3D_WRITE(CollisionSource, CollisionSources.IsValidIndex(i) ? CollisionSources[i] : NAME_None)
-		)
-
-#undef PCGEX_BOX3D_WRITE
-
-		return Distances;
-	}
-
-	void FPointBodies::WriteTrajectories(const FPCGExBox3DTrajectoryDetails& InDetails, PCGExData::FPointIOCollection& OutPaths, const TConstArrayView<int8> InKeep) const
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FPointBodies::WriteTrajectories);
-
-		const double StartTime = FPlatformTime::Seconds();
-		TArray<int32> Selected;
-		for (int32 i = 0; i < Trajectories.Num(); i++)
-		{
-			const TArray<FTrajectorySample>& Samples = Trajectories[i];
-			if (Samples.Num() < 2 || (!InKeep.IsEmpty() && !InKeep[i]))
-			{
-				continue;
-			}
-
-			double Length = 0;
-			for (int32 k = 1; k < Samples.Num() && Length < InDetails.MinLength; k++)
-			{
-				Length += FVector::Dist(Samples[k - 1].Location, Samples[k].Location);
-			}
-			if (Length >= InDetails.MinLength)
-			{
-				Selected.Add(i);
-			}
-		}
-
-		if (Selected.IsEmpty())
-		{
-			return;
-		}
-
-		TArray<TSharedPtr<PCGExData::FPointIO>> Paths;
-		Paths.SetNum(Selected.Num());
-		if (!OutPaths.EmplaceBatch(Paths, Facade->Source, PCGExData::EIOInit::New))
-		{
-			return;
-		}
-
-		PCGEX_PARALLEL_FOR(
-			Selected.Num(),
-
-			const int32 PointIndex = Selected[i];
-			const TArray<FTrajectorySample>& Samples = Trajectories[PointIndex];
-			const TSharedPtr<PCGExData::FPointIO>& Path = Paths[i];
-
-			// Inputs add their paths at the same time.
-			Path->SetSortKey(Facade->Source->IOIndex, PointIndex);
-
-			// Made from vtx, it must not be mistaken for them.
-			PCGExClusters::Helpers::CleanupClusterData(Path);
-			PCGExPaths::Helpers::SetClosedLoop(Path, false);
-
-			(void)PCGExPointArrayDataHelpers::SetNumPointsAllocated(
-				Path->GetOut(), Samples.Num(), Path->GetAllocations() | EPCGPointNativeProperties::Transform);
-
-			TArray<int32>& SourceIndices = Path->GetIdxMapping(Samples.Num());
-			for (int32& SourceIndex : SourceIndices) { SourceIndex = PointIndex; }
-			Path->ConsumeIdxMapping(EPCGPointNativeProperties::All);
-
-			const TPCGValueRange<FTransform> OutTransforms = Path->GetOut()->GetTransformValueRange(false);
-
-			PCGEX_MAKE_SHARED(PathFacade, PCGExData::FFacade, Path.ToSharedRef())
-			const TSharedPtr<PCGExData::TBuffer<double>> TimeWriter = InDetails.bWriteTime ? PathFacade->GetWritable<double>(InDetails.TimeAttributeName, 0, true, PCGExData::EBufferInit::New) : nullptr;
-			const TSharedPtr<PCGExData::TBuffer<double>> SpeedWriter = InDetails.bWriteSpeed ? PathFacade->GetWritable<double>(InDetails.SpeedAttributeName, 0, true, PCGExData::EBufferInit::New) : nullptr;
-			const TSharedPtr<PCGExData::TBuffer<double>> ImpactWriter = InDetails.bWriteImpact ? PathFacade->GetWritable<double>(InDetails.ImpactAttributeName, 0, true, PCGExData::EBufferInit::New) : nullptr;
-
-			for (int32 k = 0; k < Samples.Num(); k++)
-			{
-				const FTrajectorySample& Sample = Samples[k];
-				OutTransforms[k].SetLocation(Sample.Location);
-				OutTransforms[k].SetRotation(Sample.Rotation);
-				if (TimeWriter) { TimeWriter->SetValue(k, Sample.Time); }
-				if (SpeedWriter) { SpeedWriter->SetValue(k, Sample.Speed); }
-				if (ImpactWriter) { ImpactWriter->SetValue(k, Sample.ImpactSpeed); }
-			}
-
-			PathFacade->WriteSynchronous();
-		)
-
-		UE_LOG(LogPCGEx, Verbose, TEXT("Box3D : %d trajectories written in %.1f ms."), Selected.Num(), (FPlatformTime::Seconds() - StartTime) * 1000);
-	}
-
-#pragma endregion
-
 #pragma region FTensorField
 
 	/** The tensors, for inputs that are simulated together. */
@@ -310,10 +42,12 @@ namespace PCGExBox3D
 
 #pragma region FRunner
 
-	FRunner::FRunner(FPCGExContext* InContext)
-		: Context(InContext)
+	FRunner::FRunner(FPCGExContext* InContext, const FRunnerSettings& InSettings)
+		: Context(InContext), Settings(InSettings)
 	{
 	}
+
+	FRunner::~FRunner() = default;
 
 	bool FRunner::NeedsGameThread(const FPCGContext* InContext, const FPCGExBox3DCollisionDetails& InCollision, const FName InPointsPin)
 	{
@@ -321,48 +55,33 @@ namespace PCGExBox3D
 			|| FColliderSources::NeedsGameThread(InContext, Labels::SourceCollidersLabel);
 	}
 
-	bool FRunner::Boot(
-		const TSharedRef<PCGExData::FPointIOCollection>& InPoints,
-		const FPCGExBox3DCollisionDetails& InCollision,
-		const FPCGExBox3DColliderDetails& InColliders,
-		const FPCGExBox3DSimulationDetails& InSimulation,
-		const FPCGExBox3DOutputDetails& InOutputs,
-		const bool bTrackContacts)
+	bool FRunner::Boot(const TSharedRef<PCGExData::FPointIOCollection>& InPoints)
 	{
-		if (!InOutputs.Validate(Context) || !InSimulation.Init(Context, SimulationSettings))
+		const FPCGExBox3DOutputDetails& Outputs = Settings.Outputs;
+		if (!Outputs.Validate(Context)
+			|| !Settings.Colliders.Validate(Context)
+			|| !Settings.Simulation.Init(Context, SimulationSettings)
+			|| (Settings.Trajectories && !Settings.Trajectories->Validate(Context)))
 		{
 			return false;
 		}
 
-		SimulationSettings.bTrackContacts = bTrackContacts || InOutputs.bWriteTouchedCollider || InOutputs.bWriteTouchedPoint;
-		SimulationSettings.bTrackImpacts = InOutputs.bWriteImpactSpeed;
+		SimulationSettings.bTrackContacts = Settings.bTrackContacts || Outputs.bWriteTouchedCollider || Outputs.bWriteTouchedPoint;
+		SimulationSettings.bTrackImpacts = Outputs.bWriteImpactSpeed;
+		SimulationSettings.bFindSupport = Outputs.bWriteRestsOnCollider || Outputs.bWriteRestsOnPoint;
+		SimulationSettings.bTrackLinks = Settings.bTrackLinks;
 
-		Colliders.Friction = InColliders.ColliderFriction;
-		Colliders.Restitution = InColliders.ColliderRestitution;
-		if (!FMath::IsFinite(Colliders.Friction) || !FMath::IsFinite(Colliders.Restitution))
+		if (Settings.Trajectories)
 		{
-			PCGE_LOG_C(Error, GraphAndLog, Context, FTEXT("Collider friction and restitution must be finite numbers."));
-			return false;
-		}
-
-		bWriteCollisionSources = InOutputs.bWriteCollisionSource;
-		BakeSettings.Fallback = InCollision.ColliderFallback;
-		BakeSettings.SurfaceResolution = FMath::IsFinite(InColliders.SurfaceResolution) ? InColliders.SurfaceResolution : 100;
-
-		FBox PointBounds(ForceInit);
-		for (const TSharedPtr<PCGExData::FPointIO>& IO : InPoints->Pairs)
-		{
-			const FBox Bounds = IO->GetIn()->GetBounds();
-			if (Bounds.IsValid && !Bounds.ContainsNaN())
-			{
-				PointBounds += Bounds;
-			}
+			SimulationSettings.TrajectorySpacing = Settings.Trajectories->Spacing;
+			Trajectories = MakeShared<PCGExData::FPointIOCollection>(Context);
+			Trajectories->OutputPin = Labels::OutputTrajectoriesLabel;
 		}
 
 		ColliderSources.Gather(Context, Labels::SourceCollidersLabel);
-		ColliderSources.SetSurfaceAreas(PointBounds, FMath::IsFinite(InColliders.SurfaceMargin) ? InColliders.SurfaceMargin : 0);
+		ColliderSources.SetSurfaceAreas(*InPoints, Settings.Colliders.SurfaceMargin, Settings.Colliders.SurfaceResolution);
 
-		Resolver = MakeUnique<FCollisionResolver>(Context, InCollision);
+		Resolver = MakeUnique<FCollisionResolver>(Context, Settings.Collision);
 		Resolver->Boot();
 		for (const TSharedPtr<PCGExData::FPointIO>& IO : InPoints->Pairs)
 		{
@@ -370,39 +89,27 @@ namespace PCGExBox3D
 		}
 		ColliderSources.Resolve(Context, *Resolver);
 
-		return true;
-	}
-
-	void FRunner::UseTensors(const FPCGExBox3DTensorDetails& InDetails)
-	{
-		TensorDetails = &InDetails;
 		(void)PCGExFactories::GetInputFactories(Context, PCGExTensor::SourceTensorsLabel, TensorFactories, {FPCGExDataTypeInfoTensor::AsId()}, /*bRequired=*/false);
-	}
-
-	bool FRunner::InitTensors(FPointBodies& InInput) const
-	{
-		return TensorFactories.IsEmpty() || InInput.InitTensors(Context, *TensorDetails, TensorFactories);
-	}
-
-	bool FRunner::RecordTrajectories(const FPCGExBox3DTrajectoryDetails& InDetails)
-	{
-		if (!InDetails.Validate(Context))
-		{
-			return false;
-		}
-
-		TrajectoryDetails = &InDetails;
-		Trajectories = MakeShared<PCGExData::FPointIOCollection>(Context);
-		Trajectories->OutputPin = Labels::OutputTrajectoriesLabel;
-		SimulationSettings.bTrackImpacts = true;
 		return true;
+	}
+
+	TSharedPtr<FPointBodies> FRunner::MakeBodies(const TSharedRef<PCGExData::FFacade>& InFacade)
+	{
+		TSharedPtr<FPointBodies> Bodies = MakeShared<FPointBodies>(InFacade);
+		if (!Bodies->Init(Settings.Body, Settings.Outputs)
+			|| (!TensorFactories.IsEmpty() && !Bodies->InitTensors(Context, Settings.Tensors, TensorFactories)))
+		{
+			CountMissingAttribute();
+			return nullptr;
+		}
+		return Bodies;
 	}
 
 	void FRunner::WriteTrajectories(const FPointBodies& InInput, const TConstArrayView<int8> InKeep) const
 	{
 		if (Trajectories)
 		{
-			InInput.WriteTrajectories(*TrajectoryDetails, *Trajectories, InKeep);
+			PCGExBox3D::WriteTrajectories(InInput, *Settings.Trajectories, *Trajectories, InKeep);
 		}
 	}
 
@@ -429,39 +136,45 @@ namespace PCGExBox3D
 		return ColliderSources.PrepareSurfaces(Context);
 	}
 
-	void FRunner::Start(const TSharedPtr<PCGExMT::FTaskManager>& InTaskManager, TArray<TSharedRef<FPointBodies>>&& InInputs, const EPCGExBox3DWorldScope InScope)
+	void FRunner::Start(const TSharedPtr<PCGExMT::FTaskManager>& InTaskManager, TArray<TSharedRef<FPointBodies>>&& InInputs)
 	{
 		Inputs = MoveTemp(InInputs);
 
 		// Always on a task: this can be called from the game thread, and a simulation can last for seconds.
-		PCGEX_ASYNC_GROUP_CHKD_VOID(InTaskManager, BakeColliders)
+		PCGEX_ASYNC_GROUP_CHKD_VOID(InTaskManager, BakeTask)
 
-		BakeColliders->OnCompleteCallback = [PCGEX_ASYNC_THIS_CAPTURE, WeakManager = TWeakPtr<PCGExMT::FTaskManager>(InTaskManager), InScope]()
+		BakeTask->OnCompleteCallback = [PCGEX_ASYNC_THIS_CAPTURE, WeakManager = TWeakPtr<PCGExMT::FTaskManager>(InTaskManager)]()
 		{
 			PCGEX_ASYNC_THIS
-			This->StartSimulations(WeakManager.Pin(), InScope);
+			This->StartSimulations(WeakManager.Pin());
 		};
 
-		BakeColliders->AddSimpleCallback(
+		BakeTask->AddSimpleCallback(
 			[PCGEX_ASYNC_THIS_CAPTURE]()
 			{
 				PCGEX_ASYNC_THIS
 				This->Bake();
 			});
 
-		BakeColliders->StartSimpleCallbacks();
+		BakeTask->StartSimpleCallbacks();
 	}
 
 	void FRunner::Bake()
 	{
 		Resolver->Build();
-		ColliderSources.Bake(Context, BakeSettings, *Resolver, Colliders);
+
+		FColliders Sources;
+		Sources.Friction = Settings.Colliders.ColliderFriction;
+		Sources.Restitution = Settings.Colliders.ColliderRestitution;
+		ColliderSources.Bake(Context, {Settings.Collision.ColliderFallback, Settings.Colliders.SurfaceResolution}, *Resolver, Sources);
+		Colliders = BakeColliders(Sources);
 	}
 
-	void FRunner::StartSimulations(const TSharedPtr<PCGExMT::FTaskManager>& InTaskManager, const EPCGExBox3DWorldScope InScope)
+	void FRunner::StartSimulations(const TSharedPtr<PCGExMT::FTaskManager>& InTaskManager)
 	{
 		if (Inputs.IsEmpty())
 		{
+			Report();
 			return;
 		}
 
@@ -481,7 +194,13 @@ namespace PCGExBox3D
 
 		PCGEX_ASYNC_GROUP_CHKD_VOID(InTaskManager, SimulateTasks)
 
-		if (InScope == EPCGExBox3DWorldScope::Shared)
+		SimulateTasks->OnCompleteCallback = [PCGEX_ASYNC_THIS_CAPTURE]()
+		{
+			PCGEX_ASYNC_THIS
+			This->Report();
+		};
+
+		if (Settings.WorldScope == EPCGExBox3DWorldScope::Shared)
 		{
 			SimulateTasks->AddSimpleCallback(
 				[PCGEX_ASYNC_THIS_CAPTURE]()
@@ -508,13 +227,7 @@ namespace PCGExBox3D
 
 	void FRunner::SetCollision(FPointBodies& InInput) const
 	{
-		const int32 IOIndex = InInput.GetIOIndex();
-		if (!ResolvedInputs.IsValidIndex(IOIndex))
-		{
-			return;
-		}
-
-		const TConstArrayView<FPointCollision> Collisions = Resolver->Get(ResolvedInputs[IOIndex]);
+		const TConstArrayView<FPointCollision> Collisions = Resolver->Get(ResolvedInputs[InInput.GetFacade()->Source->IOIndex]);
 		check(Collisions.Num() == InInput.Bodies.Num());
 
 		for (int32 i = 0; i < Collisions.Num(); i++)
@@ -525,13 +238,13 @@ namespace PCGExBox3D
 			Body.bEnabled &= Body.Geometry || Collisions[i].Shape != EPCGExBox3DFallback::LeaveOut;
 
 			// Box3D applies the resistance of either body, so a box would slow down the spheres that touch it.
-			if (!Body.Geometry && Body.Shape == EPCGExBox3DShape::Box)
+			if (!Body.Geometry && Body.Shape == EShape::Box)
 			{
 				Body.RollingResistance = 0;
 			}
 		}
 
-		if (bWriteCollisionSources)
+		if (Settings.Outputs.bWriteCollisionSource)
 		{
 			InInput.CollisionSources.SetNum(Collisions.Num());
 			for (int32 i = 0; i < Collisions.Num(); i++)
@@ -541,84 +254,72 @@ namespace PCGExBox3D
 		}
 	}
 
-	void FRunner::Simulate(const TConstArrayView<TSharedRef<FPointBodies>> InInputs) const
+	void FRunner::Simulate(const TConstArrayView<TSharedRef<FPointBodies>> InInputs)
 	{
-		TArray<TArrayView<FBody>> Groups;
-		Groups.Reserve(InInputs.Num());
+		const FTensorField TensorField(InInputs);
 
-		TArray<FLink> Links;
+		FSimulation Simulation;
+		Simulation.Settings = SimulationSettings;
+		Simulation.Colliders = Colliders.Get();
+		Simulation.PushField = TensorFactories.IsEmpty() ? nullptr : &TensorField;
+		Simulation.IsCancelled = [this]() { return Context->IsWorkCancelled(); };
+		Simulation.Groups.Reserve(InInputs.Num());
+
 		int32 NumLocalBodies = 0;
+		int32 NumLocalLinks = 0;
 		for (const TSharedRef<FPointBodies>& Input : InInputs)
 		{
 			SetCollision(*Input);
-			Groups.Add(Input->Bodies);
-			Links.Append(Input->Links);
+			Simulation.Groups.Add({Input->Bodies, Input->Links});
 			NumLocalBodies += Input->Bodies.Num();
+			NumLocalLinks += Input->Links.Num();
 		}
-
-		FSimulationSettings LocalSettings = SimulationSettings;
-		LocalSettings.NumWorkers = GetBestNumWorkers(NumLocalBodies, NumBodies);
-
-		FTrajectories LocalTrajectories;
-		LocalTrajectories.Spacing = TrajectoryDetails ? TrajectoryDetails->Spacing : 0;
-
-		const FTensorField TensorField(InInputs);
+		Simulation.Settings.NumWorkers = GetBestNumWorkers(NumLocalBodies, NumBodies);
 
 		const double StartTime = FPlatformTime::Seconds();
-		const ESimulationResult Result = PCGExBox3D::Simulate(
-			LocalSettings, Groups, Colliders, [this]() { return Context->IsWorkCancelled(); }, Links,
-			TrajectoryDetails ? &LocalTrajectories : nullptr,
-			TensorFactories.IsEmpty() ? nullptr : &TensorField);
-
-		if (Result == ESimulationResult::TooManyWorlds)
-		{
-			PCGE_LOG_C(Error, GraphAndLog, Context, FTEXT("Too many Box3D simulations are running at the same time. Some points were not simulated."));
-		}
-
-		if (Result != ESimulationResult::Success)
+		if (!PCGExBox3D::Simulate(Simulation))
 		{
 			return;
 		}
 
 		UE_LOG(
-			LogPCGEx, Verbose, TEXT("Box3D : Simulate : %d points and %d links on %d threads in %.1f ms."),
-			NumLocalBodies, Links.Num(), LocalSettings.NumWorkers, (FPlatformTime::Seconds() - StartTime) * 1000);
+			LogPCGEx, Verbose, TEXT("Box3D : Simulate : %d points and %d links for %.1f s, on %d threads in %.1f ms."),
+			NumLocalBodies, NumLocalLinks, Simulation.Duration, Simulation.Settings.NumWorkers, (FPlatformTime::Seconds() - StartTime) * 1000);
 
-		int32 NumCopied = 0;
-		for (const TSharedRef<FPointBodies>& Input : InInputs)
+		int32 NumLocalRefused = 0;
+		int32 NumLocalEscaped = 0;
+		for (int32 i = 0; i < InInputs.Num(); i++)
 		{
-			for (FLink& Link : Input->Links)
+			InInputs[i]->Trajectories = MoveTemp(Simulation.Groups[i].Trajectories);
+
+			for (const FBody& Body : InInputs[i]->Bodies)
 			{
-				Link = Links[NumCopied++];
+				NumLocalRefused += Body.bRefused;
+
+				// What came to rest out there is held by something else.
+				NumLocalEscaped += Body.IsSimulated() && !Body.bRefused && !Body.bSettled && ColliderSources.IsOverUnreadSurface(Body.Location);
 			}
 		}
+		NumRefused += NumLocalRefused;
+		NumEscaped += NumLocalEscaped;
+	}
 
-		if (TrajectoryDetails)
-		{
-			int32 BodyIndex = 0;
-			for (const TSharedRef<FPointBodies>& Input : InInputs)
-			{
-				Input->Trajectories.SetNum(Input->Bodies.Num());
-				for (TArray<FTrajectorySample>& Samples : Input->Trajectories)
-				{
-					Samples = MoveTemp(LocalTrajectories.Bodies[BodyIndex++]);
-				}
-			}
-		}
-
-		int32 NumEscaped = 0;
-		for (const TArrayView<FBody>& Group : Groups)
-		{
-			for (const FBody& Body : Group)
-			{
-				NumEscaped += Body.IsSimulated() && ColliderSources.IsOverUnreadSurface(Body.Location);
-			}
-		}
-
-		if (NumEscaped)
+	void FRunner::Report() const
+	{
+		if (NumMissingAttribute > 0)
 		{
 			PCGEX_LOG_INVALID_INPUT(Context, FText::Format(
-				FTEXT("{0} point(s) went further than the surfaces on the Colliders pin were read, and passed through them. Increase Surface Margin."), FText::AsNumber(NumEscaped)));
+				FTEXT("{0} input(s) or cluster(s) do not have an attribute that the settings read. Their points are not simulated, and stay where they are."), FText::AsNumber(NumMissingAttribute.load())));
+		}
+		if (NumRefused > 0)
+		{
+			PCGEX_LOG_INVALID_INPUT(Context, FText::Format(
+				FTEXT("{0} point(s) are too large or too heavy to be simulated, and stay where they are. Boxes as dense as water can be about 2 km wide."), FText::AsNumber(NumRefused.load())));
+		}
+		if (NumEscaped > 0)
+		{
+			PCGEX_LOG_INVALID_INPUT(Context, FText::Format(
+				FTEXT("{0} point(s) went further than the surfaces on the Colliders pin were read, and passed through them. Increase Surface Margin."), FText::AsNumber(NumEscaped.load())));
 		}
 	}
 

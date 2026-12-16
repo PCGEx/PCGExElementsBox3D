@@ -28,7 +28,7 @@ namespace PCGExBox3D
 	struct FGeometrySource;
 
 	/** A box for LeaveOut. */
-	EPCGExBox3DShape GetBoundsShape(EPCGExBox3DFallback InShape);
+	EShape GetBoundsShape(EPCGExBox3DFallback InShape);
 
 	/** What a point collides as: a geometry if it has one, else a shape fitted to its bounds. */
 	struct FPointCollision

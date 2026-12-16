@@ -5,27 +5,98 @@
 
 #include "UDynamicMesh.h"
 #include "Box3D/Box3DConversion.h"
+#include "Components/DynamicMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "PhysicsEngine/BodySetup.h"
 
 namespace PCGExBox3D
 {
-	void AddSphere(const b3BodyId BodyId, const b3ShapeDef& Def, const FVector& Center, const double Radius)
+#pragma region FBodySink
+
+	void FBodySink::Add(const b3HullData& InHull)
 	{
-		const b3Sphere Sphere{Convert::Vector(Center), static_cast<float>(FMath::Max(Radius, MinHalfSize) * Convert::ToMeters)};
-		b3CreateSphereShape(BodyId, &Def, &Sphere);
+		b3CreateHullShape(BodyId, &Def, &InHull);
 	}
 
-	void AddCapsule(const b3BodyId BodyId, const b3ShapeDef& Def, const FVector& A, const FVector& B, const double Radius)
+	void FBodySink::AddScaled(const b3HullData& InHull, const b3Vec3& InScale)
+	{
+		b3CreateTransformedHullShape(BodyId, &Def, &InHull, b3Transform_identity, InScale);
+	}
+
+	void FBodySink::Add(const b3Sphere& InSphere)
+	{
+		b3CreateSphereShape(BodyId, &Def, &InSphere);
+	}
+
+	void FBodySink::Add(const b3Capsule& InCapsule)
+	{
+		b3CreateCapsuleShape(BodyId, &Def, &InCapsule);
+	}
+
+	void FBodySink::Add(const b3MeshData& InMesh, const b3Vec3& InScale)
+	{
+		b3CreateMeshShape(BodyId, &Def, &InMesh, InScale);
+	}
+
+	void FBodySink::Add(const b3HeightFieldData& InHeightField)
+	{
+		b3CreateHeightFieldShape(BodyId, &Def, &InHeightField);
+	}
+
+#pragma endregion
+
+	void AddSphere(IShapeSink& OutSink, const FVector& Center, const double Radius)
+	{
+		OutSink.Add(b3Sphere{Convert::Vector(Center), static_cast<float>(FMath::Max(Radius, MinHalfSize) * Convert::ToMeters)});
+	}
+
+	void AddCapsule(IShapeSink& OutSink, const FVector& A, const FVector& B, const double Radius)
 	{
 		if (FVector::Dist(A, B) <= MinHalfSize * 2)
 		{
-			AddSphere(BodyId, Def, (A + B) * 0.5, Radius + FVector::Dist(A, B) * 0.5);
+			AddSphere(OutSink, (A + B) * 0.5, Radius + FVector::Dist(A, B) * 0.5);
 			return;
 		}
 
-		const b3Capsule Capsule{Convert::Vector(A), Convert::Vector(B), static_cast<float>(FMath::Max(Radius, MinHalfSize) * Convert::ToMeters)};
-		b3CreateCapsuleShape(BodyId, &Def, &Capsule);
+		OutSink.Add(b3Capsule{Convert::Vector(A), Convert::Vector(B), static_cast<float>(FMath::Max(Radius, MinHalfSize) * Convert::ToMeters)});
+	}
+
+	void AddBounds(IShapeSink& OutSink, const FBoundsShape& InShape)
+	{
+		const FVector HalfSize = InShape.HalfSize.ComponentMax(FVector(MinHalfSize));
+
+		switch (InShape.Shape)
+		{
+		case EShape::Sphere:
+			AddSphere(OutSink, InShape.Center, HalfSize.GetMax());
+			break;
+
+		case EShape::Capsule:
+			{
+				const int32 Axis = HalfSize.X >= HalfSize.Y && HalfSize.X >= HalfSize.Z ? 0 : HalfSize.Y >= HalfSize.Z ? 1 : 2;
+				const double Radius = FMath::Max(HalfSize[(Axis + 1) % 3], HalfSize[(Axis + 2) % 3]);
+
+				FVector Offset = FVector::ZeroVector;
+				Offset[Axis] = HalfSize[Axis] - Radius;
+				AddCapsule(OutSink, InShape.Center - Offset, InShape.Center + Offset, Radius);
+				break;
+			}
+
+		default:
+			ensureMsgf(false, TEXT("Unknown Box3D shape, using a box."));
+			[[fallthrough]];
+		case EShape::Box:
+			{
+				const FVector Half = HalfSize * Convert::ToMeters;
+				const b3BoxHull Hull = b3MakeOffsetBoxHull(
+					static_cast<float>(Half.X), static_cast<float>(Half.Y), static_cast<float>(Half.Z),
+					Convert::Vector(InShape.Center));
+				OutSink.Add(Hull.base);
+				break;
+			}
+		}
 	}
 
 #pragma region FGeometrySource
@@ -146,6 +217,46 @@ namespace PCGExBox3D
 		}
 
 		return !Meshes.IsEmpty();
+	}
+
+	bool FGeometrySource::Capture(UPrimitiveComponent* InComponent, const ECollisionPreference InPreference)
+	{
+		check(IsInGameThread());
+
+		if (!InComponent)
+		{
+			return false;
+		}
+		if (Capture(InComponent->GetBodySetup(), InPreference))
+		{
+			return true;
+		}
+
+		bWrapMeshes = InPreference == ECollisionPreference::Moving;
+		UDynamicMeshComponent* DynamicMesh = Cast<UDynamicMeshComponent>(InComponent);
+		return DynamicMesh && AppendDynamicMesh(DynamicMesh->GetDynamicMesh());
+	}
+
+	void ForEachPlacement(const UPrimitiveComponent* InComponent, const TFunctionRef<void(const FTransform&)> InCallback)
+	{
+		check(IsInGameThread());
+
+		const UInstancedStaticMeshComponent* Instances = Cast<UInstancedStaticMeshComponent>(InComponent);
+		if (!Instances)
+		{
+			InCallback(InComponent->GetComponentTransform());
+			return;
+		}
+
+		const int32 NumInstances = Instances->GetInstanceCount();
+		for (int32 i = 0; i < NumInstances; i++)
+		{
+			FTransform Transform;
+			if (Instances->GetInstanceTransform(i, Transform, /*bWorldSpace=*/true))
+			{
+				InCallback(Transform);
+			}
+		}
 	}
 
 	bool FGeometrySource::IsEmpty() const
@@ -545,31 +656,43 @@ namespace PCGExBox3D
 		return HeightField ? b3Quat{{UE_INV_SQRT_2, 0.0f, 0.0f}, UE_INV_SQRT_2} : b3Quat_identity;
 	}
 
-	void FGeometry::AddTo(const b3BodyId BodyId, const b3ShapeDef& Def, const FVector& Scale) const
+	namespace Geometry
 	{
-		// Axes keep their scale through the Y mirror.
-		const b3Vec3 LocalScale{static_cast<float>(Scale.X), static_cast<float>(Scale.Y), static_cast<float>(Scale.Z)};
+		/** Axes keep their scale through the Y mirror. */
+		b3Vec3 ConvertScale(const FVector& Scale)
+		{
+			return {static_cast<float>(Scale.X), static_cast<float>(Scale.Y), static_cast<float>(Scale.Z)};
+		}
+	}
+
+	void FGeometry::AddTo(IShapeSink& OutSink, const FVector& Scale) const
+	{
 		const double RadiusScale = Scale.GetAbsMin();
 
 		for (const b3HullData* Hull : Hulls)
 		{
-			b3CreateTransformedHullShape(BodyId, &Def, Hull, b3Transform_identity, LocalScale);
+			OutSink.AddScaled(*Hull, Geometry::ConvertScale(Scale));
 		}
 		for (const FGeometrySource::FSphere& Sphere : Spheres)
 		{
-			AddSphere(BodyId, Def, Sphere.Center * Scale, Sphere.Radius * RadiusScale);
+			AddSphere(OutSink, Sphere.Center * Scale, Sphere.Radius * RadiusScale);
 		}
 		for (const FGeometrySource::FCapsule& Capsule : Capsules)
 		{
-			AddCapsule(BodyId, Def, Capsule.A * Scale, Capsule.B * Scale, Capsule.Radius * RadiusScale);
+			AddCapsule(OutSink, Capsule.A * Scale, Capsule.B * Scale, Capsule.Radius * RadiusScale);
 		}
+		AddTrianglesTo(OutSink, Scale);
+	}
+
+	void FGeometry::AddTrianglesTo(IShapeSink& OutSink, const FVector& Scale) const
+	{
 		for (const b3MeshData* Mesh : Meshes)
 		{
-			b3CreateMeshShape(BodyId, &Def, Mesh, LocalScale);
+			OutSink.Add(*Mesh, Geometry::ConvertScale(Scale));
 		}
 		if (HeightField)
 		{
-			b3CreateHeightFieldShape(BodyId, &Def, HeightField);
+			OutSink.Add(*HeightField);
 		}
 	}
 

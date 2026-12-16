@@ -32,12 +32,7 @@ namespace PCGExBox3D
 
 		FallingRagdollData Data;
 		{
-			FWorld World(Def);
-			if (!World.IsValid())
-			{
-				return Result;
-			}
-
+			FWorld World(Def, [] { return false; });
 			Data = CreateFallingRagdolls(World.GetId());
 			for (int32 Step = 0; Step < 500; ++Step)
 			{

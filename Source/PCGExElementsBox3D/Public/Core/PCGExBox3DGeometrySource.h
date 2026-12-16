@@ -5,9 +5,11 @@
 
 #include "CoreMinimal.h"
 #include "Chaos/TriangleMeshImplicitObject.h"
+#include "Templates/Function.h"
 
 class UBodySetup;
 class UDynamicMesh;
+class UPrimitiveComponent;
 
 namespace PCGExBox3D
 {
@@ -63,6 +65,9 @@ namespace PCGExBox3D
 		/** False if the asset has no collision at all. Game thread, unless nothing else can touch the asset. */
 		PCGEXELEMENTSBOX3D_API bool Capture(const UBodySetup* InBodySetup, ECollisionPreference InPreference = ECollisionPreference::Simple);
 
+		/** Same for a component, unscaled like the asset it uses. A dynamic mesh without any collision uses its own triangles. Game thread. */
+		PCGEXELEMENTSBOX3D_API bool Capture(UPrimitiveComponent* InComponent, ECollisionPreference InPreference = ECollisionPreference::Simple);
+
 		/** Adds the triangles, moved by InOffset. False if there are none. */
 		PCGEXELEMENTSBOX3D_API bool AppendDynamicMesh(const UDynamicMesh* InMesh, const FVector& InOffset = FVector::ZeroVector);
 
@@ -78,14 +83,14 @@ namespace PCGExBox3D
 		PCGEXELEMENTSBOX3D_API bool IsEmpty() const;
 	};
 
-	/** A regular grid of heights. Node (X, Y) is at Heights[Y * Num.X + X]. */
+	/** Calls InCallback with the placement of the component in the world, or of each of its instances. Game thread. */
+	void ForEachPlacement(const UPrimitiveComponent* InComponent, TFunctionRef<void(const FTransform&)> InCallback);
+
+	/** A regular grid of heights. Node (0, 0) at height 0 is at the origin, and heights go along Z. Node (X, Y) is at Heights[Y * Num.X + X]. */
 	struct FHeightGrid
 	{
 		FIntPoint Num = FIntPoint::ZeroValue;
 		FVector2D Step = FVector2D::ZeroVector;
-
-		/** World placement of node (0, 0) at height 0. Heights go along its Z. Scale is ignored. */
-		FTransform Transform = FTransform::Identity;
 
 		TArray<float> Heights;
 
@@ -96,6 +101,6 @@ namespace PCGExBox3D
 	/** Builds geometry for FColliders::Placements. Any thread. Null when nothing usable is left, for example if every triangle is degenerate. */
 	PCGEXELEMENTSBOX3D_API TSharedPtr<const FGeometry> MakeGeometry(const FGeometrySource& InSource);
 
-	/** Place it with InGrid.Transform. Null without a single complete cell. */
+	/** Null without a single complete cell. The scale of its placement is ignored. */
 	PCGEXELEMENTSBOX3D_API TSharedPtr<const FGeometry> MakeGeometry(const FHeightGrid& InGrid);
 }

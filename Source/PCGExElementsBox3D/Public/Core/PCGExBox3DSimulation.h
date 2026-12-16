@@ -6,19 +6,22 @@
 #include "CoreMinimal.h"
 #include "Templates/Function.h"
 
-#include "PCGExBox3DSimulation.generated.h"
-
-UENUM()
-enum class EPCGExBox3DShape : uint8
-{
-	Box     = 0 UMETA(DisplayName = "Box", ToolTip="Box matching the point bounds."),
-	Sphere  = 1 UMETA(DisplayName = "Sphere", ToolTip="Sphere centered in the point bounds. Its radius is the largest half-size of the bounds."),
-	Capsule = 2 UMETA(DisplayName = "Capsule", ToolTip="Capsule along the longest axis of the point bounds. Its radius is the larger half-size of the other two axes."),
-};
-
 namespace PCGExBox3D
 {
+	class FBakedColliders;
 	class FGeometry;
+
+	/** How a shape fills bounds. */
+	enum class EShape : uint8
+	{
+		Box,
+
+		/** Centered in the bounds. Its radius is their largest half-size. */
+		Sphere,
+
+		/** Along the longest axis of the bounds. Its radius is the larger half-size of the other two axes. */
+		Capsule,
+	};
 
 	/** A shape fitted to bounds, placed in the world. Unreal units and axes, like everything in this header. */
 	struct FBoundsShape
@@ -26,7 +29,7 @@ namespace PCGExBox3D
 		FVector Location = FVector::ZeroVector;
 		FQuat Rotation = FQuat::Identity;
 
-		EPCGExBox3DShape Shape = EPCGExBox3DShape::Box;
+		EShape Shape = EShape::Box;
 
 		/** Local bounds, with the scale already applied. */
 		FVector Center = FVector::ZeroVector;
@@ -35,7 +38,7 @@ namespace PCGExBox3D
 		/** Takes the placement and the scaled bounds from a point. */
 		PCGEXELEMENTSBOX3D_API void Set(const FTransform& InTransform, const FVector& InBoundsMin, const FVector& InBoundsMax);
 
-		/** False if any value is not a finite number, or the rotation cannot be normalized. */
+		/** False if any value is not a number or is out of reach of any simulation, or the rotation cannot be normalized. */
 		PCGEXELEMENTSBOX3D_API bool IsValid() const;
 	};
 
@@ -84,11 +87,17 @@ namespace PCGExBox3D
 		double Density = 1000;
 
 		double Friction = 0.6;
+
+		/** Limited to 1: more would make bodies bounce higher every time. */
 		double Restitution = 0;
+
 		double RollingResistance = 0;
 		double GravityScale = 1;
 
 		// Results.
+
+		/** Too large or too heavy for Box3D, although every value is fine on its own: the body was left out, and is unchanged. */
+		bool bRefused = false;
 
 		/** At rest when the simulation ended. */
 		bool bSettled = false;
@@ -100,7 +109,7 @@ namespace PCGExBox3D
 		FVector EndLinearVelocity = FVector::ZeroVector;
 		FVector EndAngularVelocity = FVector::ZeroVector;
 
-		/** Held up by a collider, or by another body, when the simulation ended. Without gravity, any contact counts. */
+		/** Held against its own gravity by a collider, or by another body, when the simulation ended. Without gravity, any contact counts. Needs FSimulationSettings::bFindSupport. */
 		bool bRestsOnCollider = false;
 		bool bRestsOnBody = false;
 
@@ -108,7 +117,7 @@ namespace PCGExBox3D
 		bool bTouchedCollider = false;
 		bool bTouchedBody = false;
 
-		/** Hardest impact, in cm/s. Below 10 cm/s is not counted. Needs FSimulationSettings::bTrackImpacts. */
+		/** Hardest impact, in cm/s. Below 10 cm/s is not counted. Needs FSimulationSettings::bTrackImpacts or TrajectorySpacing. */
 		double MaxImpactSpeed = 0;
 
 		PCGEXELEMENTSBOX3D_API bool IsValid() const;
@@ -138,9 +147,9 @@ namespace PCGExBox3D
 	/** Holds two bodies together by their anchors. */
 	struct FLink
 	{
-		/** In the groups given to Simulate. */
-		FBody* A = nullptr;
-		FBody* B = nullptr;
+		/** In the bodies of the group the link is in. */
+		int32 A = INDEX_NONE;
+		int32 B = INDEX_NONE;
 
 		/** Where each body is held: offsets from its location in centimeters, along its own axes. */
 		FVector AnchorA = FVector::ZeroVector;
@@ -177,19 +186,19 @@ namespace PCGExBox3D
 		/** The most it had to hold, in newtons, on average over a step. Needs FSimulationSettings::bTrackLinks, or a link that can break. 0 if its bodies started asleep and never woke up. */
 		double PeakForce = 0;
 
-		PCGEXELEMENTSBOX3D_API bool IsValid() const;
+		PCGEXELEMENTSBOX3D_API bool IsValid(int32 InNumBodies) const;
 
 		/**
 		 * Puts the anchors where the line between the two locations leaves the bounds of each body, or where the bounds meet if they
 		 * overlap. The anchors of a ball are both halfway between these.
 		 */
-		PCGEXELEMENTSBOX3D_API void AttachToBounds();
+		PCGEXELEMENTSBOX3D_API void AttachToBounds(TConstArrayView<FBody> InBodies);
 
 		/** Between the anchors as the bodies are now. */
-		PCGEXELEMENTSBOX3D_API double GetAnchorDistance() const;
+		PCGEXELEMENTSBOX3D_API double GetAnchorDistance(TConstArrayView<FBody> InBodies) const;
 	};
 
-	/** Everything the bodies can hit. It never moves, and can be shared by simulations running at the same time. */
+	/** Everything the bodies can hit. It never moves. */
 	struct FColliders
 	{
 		struct FPlacement
@@ -205,6 +214,9 @@ namespace PCGExBox3D
 		double Restitution = 0;
 	};
 
+	/** Prepares colliders for any number of simulations, which can run at the same time. Any thread. */
+	PCGEXELEMENTSBOX3D_API TSharedRef<const FBakedColliders> BakeColliders(const FColliders& InColliders);
+
 	/** Where a body was at some point of the simulation. */
 	struct FTrajectorySample
 	{
@@ -217,18 +229,21 @@ namespace PCGExBox3D
 		/** cm/s. */
 		double Speed = 0;
 
-		/** Hardest impact since the previous sample, in cm/s. Needs FSimulationSettings::bTrackImpacts. */
+		/** Hardest impact since the previous sample, in cm/s. */
 		double ImpactSpeed = 0;
 	};
 
-	/** The way every body went. */
-	struct FTrajectories
+	/** Bodies that are simulated together with those of the other groups, and the links between them. */
+	struct FGroup
 	{
-		/** A body is sampled once it is this far from its previous sample, in centimeters. It also is where it starts, stops, or hits something. */
-		double Spacing = 0;
+		TArrayView<FBody> Bodies;
+		TArrayView<FLink> Links;
 
-		/** Result: for every body of every group, in order. Empty for bodies that never moved, and a single sample for those that only turned. */
-		TArray<TArray<FTrajectorySample>> Bodies;
+		/**
+		 * Result: the way every body went, same order. Only with FSimulationSettings::TrajectorySpacing. Empty for bodies that never
+		 * moved, and a single sample for those that only turned.
+		 */
+		TArray<TArray<FTrajectorySample>> Trajectories;
 	};
 
 	/** Pushes bodies around while they are simulated. */
@@ -266,8 +281,17 @@ namespace PCGExBox3D
 		bool bTrackContacts = false;
 		bool bTrackImpacts = false;
 
+		/** Only costs something once, at the end. */
+		bool bFindSupport = true;
+
 		/** Fills FLink::PeakForce. Always on when a link can break. Slower, and the result can be slightly different. */
 		bool bTrackLinks = false;
+
+		/**
+		 * Records trajectories when set. A body is sampled once it is this far from its previous sample, in centimeters, and where it
+		 * starts, stops, or hits something. Does not change the result.
+		 */
+		TOptional<double> TrajectorySpacing;
 
 		/** Threads that can work on the simulation at the same time, the calling one included. Never changes the result. */
 		int32 NumWorkers = 1;
@@ -279,26 +303,29 @@ namespace PCGExBox3D
 	 */
 	PCGEXELEMENTSBOX3D_API int32 GetBestNumWorkers(int32 InNumBodies, int32 InTotalBodies);
 
-	enum class ESimulationResult : uint8
+	struct FSimulation
 	{
-		Success,
-		Cancelled,
-		TooManyWorlds,
+		FSimulationSettings Settings;
+
+		TArray<FGroup> Groups;
+
+		/** Nothing to hit when null. */
+		const FBakedColliders* Colliders = nullptr;
+
+		const IPushField* PushField = nullptr;
+
+		/** Polled before every step. Never cancelled when unset. */
+		TFunction<bool()> IsCancelled;
+
+		/** Result: simulated seconds before everything was at rest, or the time ran out. */
+		double Duration = 0;
 	};
 
 	/**
-	 * Simulates all groups together in one world, then writes the final placement and the results into the bodies.
+	 * Simulates all groups together in one world, then writes the final placement and the results into the bodies and the links.
 	 * Disabled and invalid bodies are left out and unchanged, and so are links that are invalid or attached to them. Same input in the same order gives the same result, to the bit.
-	 * Any thread. IsCancelled is polled before every step; bodies are unchanged unless the result is Success.
-	 * Recording trajectories does not change the result. They are incomplete unless the result is Success.
+	 * Any thread. False if cancelled: bodies and links are then unchanged.
 	 * A push does not wake up bodies that are at rest.
 	 */
-	PCGEXELEMENTSBOX3D_API ESimulationResult Simulate(
-		const FSimulationSettings& InSettings,
-		TConstArrayView<TArrayView<FBody>> Groups,
-		const FColliders& InColliders,
-		TFunctionRef<bool()> IsCancelled,
-		TArrayView<FLink> InOutLinks = {},
-		FTrajectories* OutTrajectories = nullptr,
-		const IPushField* InPushField = nullptr);
+	PCGEXELEMENTSBOX3D_API bool Simulate(FSimulation& InOutSimulation);
 }

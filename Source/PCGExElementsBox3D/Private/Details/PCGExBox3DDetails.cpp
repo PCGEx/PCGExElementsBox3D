@@ -14,6 +14,17 @@
 #include "Helpers/PCGExCollectionsHelpers.h"
 #include "Helpers/PCGExMetaHelpers.h"
 
+bool FPCGExBox3DColliderDetails::Validate(FPCGExContext* InContext) const
+{
+	if (!FMath::IsFinite(ColliderFriction) || !FMath::IsFinite(ColliderRestitution) || !FMath::IsFinite(SurfaceResolution) || !FMath::IsFinite(SurfaceMargin))
+	{
+		PCGE_LOG_C(Error, GraphAndLog, InContext, FTEXT("Collider friction, restitution, surface resolution and margin must be finite numbers."));
+		return false;
+	}
+
+	return true;
+}
+
 bool FPCGExBox3DSimulationDetails::Init(FPCGExContext* InContext, PCGExBox3D::FSimulationSettings& OutSettings) const
 {
 	OutSettings.Gravity = Gravity;

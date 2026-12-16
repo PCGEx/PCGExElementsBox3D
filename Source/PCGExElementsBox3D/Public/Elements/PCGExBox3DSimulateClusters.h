@@ -4,7 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Core/PCGExBox3DRunner.h"
+#include "Core/PCGExBox3DNode.h"
 #include "Core/PCGExClustersProcessor.h"
 #include "Details/PCGExBox3DDetails.h"
 #include "Details/PCGExInputShorthandsDetails.h"
@@ -158,14 +158,11 @@ public:
 	FPCGExBox3DTrajectoryDetails Trajectories;
 };
 
-struct FPCGExBox3DSimulateClustersContext final : FPCGExClustersProcessorContext
+struct FPCGExBox3DSimulateClustersContext final : PCGExBox3D::TNodeContext<FPCGExClustersProcessorContext>
 {
 	friend class FPCGExBox3DSimulateClustersElement;
 
-	TSharedPtr<PCGExBox3D::FRunner> Runner;
 	TArray<TObjectPtr<const UPCGExPointFilterFactoryData>> PinnedFilterFactories;
-
-	virtual void RegisterAssetDependencies() override;
 
 	/** Simulates every batch. Only the first call does something: batches may have to be simulated together. */
 	void StartSimulations(const TSharedPtr<PCGExMT::FTaskManager>& InTaskManager);
@@ -176,15 +173,14 @@ protected:
 	PCGEX_ELEMENT_BATCH_EDGE_DECL
 };
 
-class FPCGExBox3DSimulateClustersElement final : public FPCGExClustersProcessorElement
+class FPCGExBox3DSimulateClustersElement final
+	: public PCGExBox3D::TNodeElement<FPCGExClustersProcessorElement, FPCGExBox3DSimulateClustersContext, UPCGExBox3DSimulateClustersSettings>
 {
 protected:
 	PCGEX_ELEMENT_CREATE_CONTEXT(Box3DSimulateClusters)
 
-	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override;
+	virtual void Customize(const UPCGExBox3DSimulateClustersSettings& InSettings, PCGExBox3D::FRunnerSettings& OutRunnerSettings) const override;
 	virtual bool Boot(FPCGExContext* InContext) const override;
-	virtual void PostLoadAssetsDependencies(FPCGExContext* InContext) const override;
-	virtual void RequestDynamicDependencies(FPCGExContext* InContext, const UPCGExSettings* InSettings) const override;
 	virtual bool AdvanceWork(FPCGExContext* InContext, const UPCGExSettings* InSettings) const override;
 };
 
@@ -201,8 +197,11 @@ namespace PCGExBox3DSimulateClusters
 		/** Of the batch. This processor only touches the points of its own cluster. */
 		TSharedPtr<PCGExBox3D::FPointBodies> PointBodies;
 
-		/** Same order as the edges of the cluster. Handed over to PointBodies in the order of the processors, and back for Write. */
+		/** Same order as the edges of the cluster. Handed over to PointBodies once every cluster is processed. */
 		TArray<PCGExBox3D::FLink> Links;
+
+		/** Where they start in PointBodies from then on. */
+		int32 FirstLink = 0;
 
 		FProcessor(const TSharedRef<PCGExData::FFacade>& InVtxDataFacade, const TSharedRef<PCGExData::FFacade>& InEdgeDataFacade)
 			: TProcessor(InVtxDataFacade, InEdgeDataFacade)
@@ -217,9 +216,6 @@ namespace PCGExBox3DSimulateClusters
 	class FBatch final : public PCGExClusterMT::TBatch<FProcessor>
 	{
 		TSharedPtr<PCGExBox3D::FPointBodies> PointBodies;
-
-		/** Gives the links, and their results, back to the clusters they came from. */
-		void ReturnLinks();
 
 	public:
 		FBatch(FPCGExContext* InContext, const TSharedRef<PCGExData::FPointIO>& InVtx, TArrayView<TSharedRef<PCGExData::FPointIO>> InEdges)

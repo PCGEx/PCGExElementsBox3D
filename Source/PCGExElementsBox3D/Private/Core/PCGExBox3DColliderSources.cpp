@@ -3,13 +3,15 @@
 
 #include "Core/PCGExBox3DColliderSources.h"
 
+#include <atomic>
+
 #include "PCGContext.h"
 #include "PCGExCoreMacros.h"
 #include "PCGModule.h"
 #include "PCGPoint.h"
 #include "UDynamicMesh.h"
 #include "Async/ParallelFor.h"
-#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/DynamicMeshComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Core/PCGExBox3DCollisionResolver.h"
 #include "Core/PCGExBox3DGeometry.h"
@@ -21,10 +23,11 @@
 #include "Data/PCGExPointIO.h"
 #include "Data/PCGLandscapeData.h"
 #include "Data/PCGPrimitiveData.h"
-#include "Elements/PCGProjectionParams.h"
 #include "Data/PCGSurfaceData.h"
 #include "Data/PCGWorldData.h"
 #include "DynamicMesh/DynamicMesh3.h"
+#include "Elements/PCGProjectionParams.h"
+#include "Helpers/PCGPointHelpers.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/BodySetup.h"
 
@@ -37,6 +40,28 @@ namespace PCGExBox3D
 
 		// Points falling from higher than this do not widen the area further, in centimeters.
 		constexpr double MaxDropHeight = 20000;
+
+		/** Of the points that can be simulated. The bounds the data knows can be broken by a single invalid point. */
+		FBox GetValidBounds(const UPCGBasePointData* InData)
+		{
+			const TConstPCGValueRange<FTransform> Transforms = InData->GetConstTransformValueRange();
+			const TConstPCGValueRange<float> Steepness = InData->GetConstSteepnessValueRange();
+			const TConstPCGValueRange<FVector> BoundsMin = InData->GetConstBoundsMinValueRange();
+			const TConstPCGValueRange<FVector> BoundsMax = InData->GetConstBoundsMaxValueRange();
+
+			FBox Bounds(ForceInit);
+			for (int32 i = 0; i < Transforms.Num(); i++)
+			{
+				FBoundsShape Shape;
+				Shape.Set(Transforms[i], BoundsMin[i], BoundsMax[i]);
+				if (Shape.IsValid())
+				{
+					const FBoxSphereBounds PointBounds = PCGPointHelpers::GetDensityBounds(Transforms[i], Steepness[i], BoundsMin[i], BoundsMax[i]);
+					Bounds += FBox::BuildAABB(PointBounds.Origin, PointBounds.BoxExtent);
+				}
+			}
+			return Bounds;
+		}
 
 		/** Placement of the sampling grid: heights are read along its Z. */
 		FTransform GetGridFrame(const UPCGSurfaceData* InSurface)
@@ -52,8 +77,49 @@ namespace PCGExBox3D
 			return FTransform(Transform.GetRotation().GetNormalized(), Transform.GetLocation());
 		}
 
+		/** Distance between two heights. On a landscape, the grid falls on its vertices: at their spacing, the collision is exact. */
+		FVector2D GetGridStep(const UPCGSurfaceData* InSurface, const double InResolution)
+		{
+			FVector2D Step(FMath::Max(InResolution, 1.0));
+			if (InSurface->IsA<UPCGLandscapeData>())
+			{
+				const FVector Quad = InSurface->GetTransform().GetScale3D().GetAbs();
+				if (Quad.X > UE_KINDA_SMALL_NUMBER && Quad.Y > UE_KINDA_SMALL_NUMBER)
+				{
+					Step.X = Quad.X * FMath::Max(1.0, FMath::RoundToDouble(Step.X / Quad.X));
+					Step.Y = Quad.Y * FMath::Max(1.0, FMath::RoundToDouble(Step.Y / Quad.Y));
+				}
+			}
+			return Step;
+		}
+
+		/** Merges the areas that are closer to each other than InGap, in X and Y. */
+		TArray<FBox> MergeAreas(const TArray<FBox>& InAreas, const double InGap)
+		{
+			TArray<FBox> Merged;
+			for (FBox Area : InAreas)
+			{
+				// What grows can reach others.
+				for (int32 i = 0; i < Merged.Num();)
+				{
+					if (Area.ExpandBy(InGap).IntersectXY(Merged[i]))
+					{
+						Area += Merged[i];
+						Merged.RemoveAt(i);
+						i = 0;
+					}
+					else
+					{
+						i++;
+					}
+				}
+				Merged.Add(Area);
+			}
+			return Merged;
+		}
+
 		TSharedPtr<const FGeometry> BakeSurface(
-			FPCGExContext* InContext, const UPCGSurfaceData* InSurface, const FBox& InArea, const FColliderBakeSettings& InSettings, FTransform& OutTransform, bool& bOutCoarser)
+			FPCGExContext* InContext, const UPCGSurfaceData* InSurface, const FBox& InArea, const FColliderBakeSettings& InSettings, FTransform& OutTransform, std::atomic<bool>& bOutCoarser)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::BakeSurface);
 
@@ -61,18 +127,7 @@ namespace PCGExBox3D
 			const FBox LocalArea = InArea.InverseTransformBy(Frame);
 
 			FHeightGrid Grid;
-			Grid.Step = FVector2D(FMath::Max(InSettings.SurfaceResolution, 1.0));
-
-			// On a landscape, the grid falls on its vertices: at their spacing, the collision is exact.
-			if (InSurface->IsA<UPCGLandscapeData>())
-			{
-				const FVector Quad = InSurface->GetTransform().GetScale3D().GetAbs();
-				if (Quad.X > UE_KINDA_SMALL_NUMBER && Quad.Y > UE_KINDA_SMALL_NUMBER)
-				{
-					Grid.Step.X = Quad.X * FMath::Max(1.0, FMath::RoundToDouble(Grid.Step.X / Quad.X));
-					Grid.Step.Y = Quad.Y * FMath::Max(1.0, FMath::RoundToDouble(Grid.Step.Y / Quad.Y));
-				}
-			}
+			Grid.Step = GetGridStep(InSurface, InSettings.SurfaceResolution);
 
 			FVector2D First;
 			for (;;)
@@ -152,18 +207,18 @@ namespace PCGExBox3D
 			const FCollisionShape& Shape = InData->GetCollisionShape();
 			if (Shape.IsBox())
 			{
-				OutShape.Shape = EPCGExBox3DShape::Box;
+				OutShape.Shape = EShape::Box;
 				OutShape.HalfSize = Shape.GetBox();
 			}
 			else if (Shape.IsSphere())
 			{
-				OutShape.Shape = EPCGExBox3DShape::Sphere;
+				OutShape.Shape = EShape::Sphere;
 				OutShape.HalfSize = FVector(Shape.GetSphereRadius());
 			}
 			else if (Shape.IsCapsule())
 			{
 				const double Radius = Shape.GetCapsuleRadius();
-				OutShape.Shape = EPCGExBox3DShape::Capsule;
+				OutShape.Shape = EShape::Capsule;
 				OutShape.HalfSize = FVector(Radius, Radius, FMath::Max<double>(Shape.GetCapsuleHalfHeight(), Radius));
 			}
 			else
@@ -267,62 +322,45 @@ namespace PCGExBox3D
 		}
 	}
 
-	int32 FColliderSources::CaptureAsset(const UBodySetup* InBodySetup, const ECollisionPreference InPreference, TMap<FAssetKey, int32>& InOutCaptured)
+	int32 FColliderSources::CaptureAsset(const FAssetKey& InKey, const TFunctionRef<bool(FGeometrySource&)> InCapture, TMap<FAssetKey, int32>& InOutCaptured)
 	{
 		check(IsInGameThread());
 
-		const FAssetKey Key(InBodySetup, InPreference);
-		if (const int32* Existing = InOutCaptured.Find(Key))
+		if (const int32* Existing = InOutCaptured.Find(InKey))
 		{
 			return *Existing;
 		}
 
 		int32 Index = INDEX_NONE;
 		TUniquePtr<FGeometrySource> Source = MakeUnique<FGeometrySource>();
-		if (Source->Capture(InBodySetup, InPreference))
+		if (InCapture(*Source))
 		{
 			Index = Assets.Num();
 			Assets.AddDefaulted_GetRef().Source = MoveTemp(Source);
 		}
-		return InOutCaptured.Add(Key, Index);
+		return InOutCaptured.Add(InKey, Index);
 	}
 
 	bool FColliderSources::GatherPrimitive(const UPCGPrimitiveData* InData, TMap<FAssetKey, int32>& InOutCaptured)
 	{
-		check(IsInGameThread());
-
 		UPrimitiveComponent* Component = InData->GetComponent().Get();
-		const UBodySetup* BodySetup = Component ? Component->GetBodySetup() : nullptr;
-		if (!BodySetup)
+		if (!Component)
 		{
 			return false;
 		}
 
-		const int32 Index = CaptureAsset(BodySetup, ECollisionPreference::Simple, InOutCaptured);
+		// Components that use the same asset share its collision. The mesh of a dynamic one is its own.
+		const UObject* Owner = Component->IsA<UDynamicMeshComponent>() ? nullptr : Component->GetBodySetup();
+		const int32 Index = CaptureAsset(
+			{Owner ? Owner : Component, ECollisionPreference::Simple},
+			[Component](FGeometrySource& OutSource) { return OutSource.Capture(Component, ECollisionPreference::Simple); },
+			InOutCaptured);
 		if (Index == INDEX_NONE)
 		{
 			return false;
 		}
 
-		TArray<FTransform>& Transforms = Assets[Index].Transforms;
-		if (const UInstancedStaticMeshComponent* Instances = Cast<UInstancedStaticMeshComponent>(Component))
-		{
-			const int32 NumInstances = Instances->GetInstanceCount();
-			Transforms.Reserve(Transforms.Num() + NumInstances);
-			for (int32 i = 0; i < NumInstances; i++)
-			{
-				FTransform Transform;
-				if (Instances->GetInstanceTransform(i, Transform, /*bWorldSpace=*/true))
-				{
-					Transforms.Add(Transform);
-				}
-			}
-		}
-		else
-		{
-			Transforms.Add(Component->GetComponentTransform());
-		}
-
+		ForEachPlacement(Component, [&Transforms = Assets[Index].Transforms](const FTransform& Transform) { Transforms.Add(Transform); });
 		return true;
 	}
 
@@ -345,7 +383,10 @@ namespace PCGExBox3D
 			const FBodyInstance* Body = Wrapper.GetBodyInstance(i);
 			if (const UBodySetup* BodySetup = Body ? Body->GetBodySetup() : nullptr)
 			{
-				PointCollider.Meshes[i] = CaptureAsset(BodySetup, Preference, InOutCaptured);
+				PointCollider.Meshes[i] = CaptureAsset(
+					{BodySetup, Preference},
+					[BodySetup, Preference](FGeometrySource& OutSource) { return OutSource.Capture(BodySetup, Preference); },
+					InOutCaptured);
 			}
 		}
 	}
@@ -366,11 +407,20 @@ namespace PCGExBox3D
 		}
 	}
 
-	void FColliderSources::SetSurfaceAreas(const FBox& InPointBounds, const double InMargin)
+	void FColliderSources::SetSurfaceAreas(const PCGExData::FPointIOCollection& InPoints, const double InMargin, const double InResolution)
 	{
-		if (!InPointBounds.IsValid || InPointBounds.ContainsNaN())
+		if (Surfaces.IsEmpty())
 		{
 			return;
+		}
+
+		TArray<FBox> AllPointBounds;
+		for (const TSharedPtr<PCGExData::FPointIO>& IO : InPoints.Pairs)
+		{
+			if (const FBox PointBounds = ColliderSources::GetValidBounds(IO->GetIn()); PointBounds.IsValid)
+			{
+				AllPointBounds.Add(PointBounds);
+			}
 		}
 
 		for (FSurface& Surface : Surfaces)
@@ -378,24 +428,32 @@ namespace PCGExBox3D
 			const bool bBounded = Surface.Data->IsBounded();
 			const FBox Bounds = bBounded ? Surface.Data->GetBounds() : FBox(ForceInit);
 
-			// How low an unbounded surface goes is unknown until it is read.
-			const double Bottom = Bounds.IsValid ? FMath::Min(Bounds.Min.Z, InPointBounds.Min.Z) : InPointBounds.Min.Z;
-			const double Drop = FMath::Clamp(InPointBounds.Max.Z - Bottom, 0.0, ColliderSources::MaxDropHeight);
-
-			Surface.Area = InPointBounds.ExpandBy(FMath::Max(InMargin, 0.0) + Drop);
-
-			// Height does not matter here: a surface far below still catches what falls.
-			if (Bounds.IsValid)
+			TArray<FBox> Areas;
+			for (const FBox& PointBounds : AllPointBounds)
 			{
-				Surface.Area.Min.X = FMath::Max(Surface.Area.Min.X, Bounds.Min.X);
-				Surface.Area.Min.Y = FMath::Max(Surface.Area.Min.Y, Bounds.Min.Y);
-				Surface.Area.Max.X = FMath::Min(Surface.Area.Max.X, Bounds.Max.X);
-				Surface.Area.Max.Y = FMath::Min(Surface.Area.Max.Y, Bounds.Max.Y);
-				if (Surface.Area.Min.X >= Surface.Area.Max.X || Surface.Area.Min.Y >= Surface.Area.Max.Y)
+				// How low an unbounded surface goes is unknown until it is read.
+				const double Bottom = Bounds.IsValid ? FMath::Min(Bounds.Min.Z, PointBounds.Min.Z) : PointBounds.Min.Z;
+				const double Drop = FMath::Clamp(PointBounds.Max.Z - Bottom, 0.0, ColliderSources::MaxDropHeight);
+
+				FBox Area = PointBounds.ExpandBy(FMath::Max(InMargin, 0.0) + Drop);
+
+				// Height does not matter here: a surface far below still catches what falls.
+				if (Bounds.IsValid)
 				{
-					Surface.Area = FBox(ForceInit);
+					Area.Min.X = FMath::Max(Area.Min.X, Bounds.Min.X);
+					Area.Min.Y = FMath::Max(Area.Min.Y, Bounds.Min.Y);
+					Area.Max.X = FMath::Min(Area.Max.X, Bounds.Max.X);
+					Area.Max.Y = FMath::Min(Area.Max.Y, Bounds.Max.Y);
+					if (Area.Min.X >= Area.Max.X || Area.Min.Y >= Area.Max.Y)
+					{
+						continue;
+					}
 				}
+				Areas.Add(Area);
 			}
+
+			// The grid of an area goes past it, by less than a step on each side unless the surface is turned.
+			Surface.Areas = ColliderSources::MergeAreas(Areas, ColliderSources::GetGridStep(Surface.Data, InResolution).GetMax() * 2);
 		}
 	}
 
@@ -404,9 +462,9 @@ namespace PCGExBox3D
 		TArray<uint64> Tasks;
 		for (const FSurface& Surface : Surfaces)
 		{
-			if (Surface.Area.IsValid)
+			for (const FBox& Area : Surface.Areas)
 			{
-				Tasks.Append(Surface.Data->PrepareForSpatialQuery(InContext, Surface.Area));
+				Tasks.Append(Surface.Data->PrepareForSpatialQuery(InContext, Area));
 			}
 		}
 		return Tasks;
@@ -417,7 +475,7 @@ namespace PCGExBox3D
 		for (const FSurface& Surface : Surfaces)
 		{
 			const bool bExists = !Surface.Data->IsBounded() || Surface.Data->GetBounds().IsInsideXY(InLocation);
-			if (bExists && !(Surface.Area.IsValid && Surface.Area.IsInsideXY(InLocation)))
+			if (bExists && !Surface.Areas.ContainsByPredicate([&InLocation](const FBox& Area) { return Area.IsInsideXY(InLocation); }))
 			{
 				return true;
 			}
@@ -503,28 +561,37 @@ namespace PCGExBox3D
 			}
 		}
 
-		bool bCoarser = false;
+		TArray<TPair<const UPCGSurfaceData*, FBox>> Areas;
 		for (const FSurface& Surface : Surfaces)
 		{
-			if (InContext->IsWorkCancelled())
+			for (const FBox& Area : Surface.Areas)
 			{
-				return;
+				Areas.Emplace(Surface.Data, Area);
 			}
-			if (!Surface.Area.IsValid)
-			{
-				continue;
-			}
+		}
 
-			FTransform Transform;
-			if (const TSharedPtr<const FGeometry> Geometry = ColliderSources::BakeSurface(InContext, Surface.Data, Surface.Area, InSettings, Transform, bCoarser))
+		std::atomic<bool> bCoarser{false};
+		TArray<FColliders::FPlacement> SurfacePlacements;
+		SurfacePlacements.SetNum(Areas.Num());
+		ParallelFor(Areas.Num(), [&](const int32 i)
+		{
+			if (!InContext->IsWorkCancelled())
 			{
-				OutColliders.Placements.Add({Geometry, Transform});
+				SurfacePlacements[i].Geometry = ColliderSources::BakeSurface(InContext, Areas[i].Key, Areas[i].Value, InSettings, SurfacePlacements[i].Transform, bCoarser);
+			}
+		}, EParallelForFlags::Unbalanced);
+
+		for (FColliders::FPlacement& Placement : SurfacePlacements)
+		{
+			if (Placement.Geometry)
+			{
+				OutColliders.Placements.Add(MoveTemp(Placement));
 			}
 		}
 
 		if (bCoarser)
 		{
-			PCGEX_LOG_INVALID_INPUT(InContext, FTEXT("The area is too large for the surface resolution, so surfaces were read at a lower one. Use a larger spacing or a smaller margin."));
+			PCGEX_LOG_INVALID_INPUT(InContext, FTEXT("Points cover too large an area for the surface resolution, so some surfaces were read at a lower one. Increase Surface Resolution, reduce Surface Margin, or split the points into inputs that are far apart."));
 		}
 	}
 }

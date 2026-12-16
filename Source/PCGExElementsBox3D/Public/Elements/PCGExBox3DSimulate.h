@@ -4,7 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Core/PCGExBox3DRunner.h"
+#include "Core/PCGExBox3DNode.h"
 #include "Core/PCGExPointsProcessor.h"
 #include "Details/PCGExBox3DDetails.h"
 
@@ -98,27 +98,21 @@ public:
 	bool WantsPruning() const { return bPruneUnsettled || bPruneUntouched || bPruneByDistance; }
 };
 
-struct FPCGExBox3DSimulateContext final : FPCGExPointsProcessorContext
+struct FPCGExBox3DSimulateContext final : PCGExBox3D::TNodeContext<FPCGExPointsProcessorContext>
 {
 	friend class FPCGExBox3DSimulateElement;
-
-	TSharedPtr<PCGExBox3D::FRunner> Runner;
-
-	virtual void RegisterAssetDependencies() override;
 
 protected:
 	PCGEX_ELEMENT_BATCH_POINT_DECL
 };
 
-class FPCGExBox3DSimulateElement final : public FPCGExPointsProcessorElement
+class FPCGExBox3DSimulateElement final
+	: public PCGExBox3D::TNodeElement<FPCGExPointsProcessorElement, FPCGExBox3DSimulateContext, UPCGExBox3DSimulateSettings>
 {
 protected:
 	PCGEX_ELEMENT_CREATE_CONTEXT(Box3DSimulate)
 
-	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override;
-	virtual bool Boot(FPCGExContext* InContext) const override;
-	virtual void PostLoadAssetsDependencies(FPCGExContext* InContext) const override;
-	virtual void RequestDynamicDependencies(FPCGExContext* InContext, const UPCGExSettings* InSettings) const override;
+	virtual void Customize(const UPCGExBox3DSimulateSettings& InSettings, PCGExBox3D::FRunnerSettings& OutRunnerSettings) const override;
 	virtual bool AdvanceWork(FPCGExContext* InContext, const UPCGExSettings* InSettings) const override;
 };
 

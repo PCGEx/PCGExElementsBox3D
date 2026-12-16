@@ -79,20 +79,12 @@ PCGEX_ELEMENT_BATCH_EDGE_IMPL_ADV(Box3DSimulateClusters)
 
 #pragma region FPCGExBox3DSimulateClustersElement
 
-void FPCGExBox3DSimulateClustersContext::RegisterAssetDependencies()
-{
-	FPCGExClustersProcessorContext::RegisterAssetDependencies();
-	Runner->AddAssetDependencies();
-}
-
 void FPCGExBox3DSimulateClustersContext::StartSimulations(const TSharedPtr<PCGExMT::FTaskManager>& InTaskManager)
 {
 	if (bStarted.exchange(true))
 	{
 		return;
 	}
-
-	PCGEX_SETTINGS_LOCAL(Box3DSimulateClusters)
 
 	TArray<TSharedRef<PCGExBox3D::FPointBodies>> Inputs;
 	Inputs.Reserve(Batches.Num());
@@ -104,23 +96,17 @@ void FPCGExBox3DSimulateClustersContext::StartSimulations(const TSharedPtr<PCGEx
 		}
 	}
 
-	Runner->Start(InTaskManager, MoveTemp(Inputs), Settings->WorldScope);
+	Runner->Start(InTaskManager, MoveTemp(Inputs));
 }
 
-bool FPCGExBox3DSimulateClustersElement::CanExecuteOnlyOnMainThread(FPCGContext* Context) const
+void FPCGExBox3DSimulateClustersElement::Customize(const UPCGExBox3DSimulateClustersSettings& InSettings, PCGExBox3D::FRunnerSettings& OutRunnerSettings) const
 {
-	if (!Context || Context->CurrentPhase != EPCGExecutionPhase::PrepareData)
-	{
-		return false;
-	}
-
-	const UPCGExBox3DSimulateClustersSettings* Settings = Context->GetInputSettings<UPCGExBox3DSimulateClustersSettings>();
-	return PCGExBox3D::FRunner::NeedsGameThread(Context, Settings->Collision, Settings->GetMainInputPin());
+	OutRunnerSettings.bTrackLinks = InSettings.bWritePeakLoad;
 }
 
 bool FPCGExBox3DSimulateClustersElement::Boot(FPCGExContext* InContext) const
 {
-	if (!FPCGExClustersProcessorElement::Boot(InContext))
+	if (!TNodeElement::Boot(InContext))
 	{
 		return false;
 	}
@@ -134,35 +120,7 @@ bool FPCGExBox3DSimulateClustersElement::Boot(FPCGExContext* InContext) const
 	PCGEX_VALIDATE_NAME_CONDITIONAL(Settings->bWriteBroken, Settings->BrokenAttributeName)
 	PCGEX_VALIDATE_NAME_CONDITIONAL(Settings->bWritePeakLoad, Settings->PeakLoadAttributeName)
 
-	Context->Runner = MakeShared<PCGExBox3D::FRunner>(Context);
-	if (Settings->bWritePeakLoad)
-	{
-		Context->Runner->TrackLinks();
-	}
-	if (!Context->Runner->Boot(Context->MainPoints.ToSharedRef(), Settings->Collision, Settings->Colliders, Settings->Simulation, Settings->Outputs))
-	{
-		return false;
-	}
-
-	Context->Runner->UseTensors(Settings->Tensors);
-	return !Settings->bWriteTrajectories || Context->Runner->RecordTrajectories(Settings->Trajectories);
-}
-
-void FPCGExBox3DSimulateClustersElement::PostLoadAssetsDependencies(FPCGExContext* InContext) const
-{
-	FPCGExClustersProcessorElement::PostLoadAssetsDependencies(InContext);
-
-	PCGEX_CONTEXT(Box3DSimulateClusters)
-	Context->Runner->FinishCollision();
-}
-
-void FPCGExBox3DSimulateClustersElement::RequestDynamicDependencies(FPCGExContext* InContext, const UPCGExSettings* InSettings) const
-{
-	PCGEX_CONTEXT(Box3DSimulateClusters)
-	if (Context->Runner)
-	{
-		Context->DynamicDependencies.Append(Context->Runner->PrepareSurfaces());
-	}
+	return true;
 }
 
 bool FPCGExBox3DSimulateClustersElement::AdvanceWork(FPCGExContext* InContext, const UPCGExSettings* InSettings) const
@@ -245,7 +203,7 @@ namespace PCGExBox3DSimulateClusters
 		// Settings that are hidden are not read: a leftover attribute name must not fail the node.
 #define PCGEX_BOX3D_INIT_EDGE_VALUE(_NAME, _CONDITION) \
 		TSharedPtr<PCGExDetails::TSettingValue<double>> _NAME; \
-		if (_CONDITION) { _NAME = Settings->_NAME.GetValueSetting(); if (!_NAME->Init(EdgeDataFacade)) { return false; } }
+		if (_CONDITION) { _NAME = Settings->_NAME.GetValueSetting(); if (!_NAME->Init(EdgeDataFacade)) { Context->Runner->CountMissingAttribute(); return false; } }
 		PCGEX_BOX3D_INIT_EDGE_VALUE(LengthScale, !bBall)
 		PCGEX_BOX3D_INIT_EDGE_VALUE(Stiffness, bSpring)
 		PCGEX_BOX3D_INIT_EDGE_VALUE(Damping, bSpring)
@@ -266,15 +224,15 @@ namespace PCGExBox3DSimulateClusters
 		for (const PCGExGraphs::FEdge& Edge : *Cluster->Edges)
 		{
 			PCGExBox3D::FLink& Link = Links.AddDefaulted_GetRef();
-			Link.A = &Bodies[Edge.Start];
-			Link.B = &Bodies[Edge.End];
+			Link.A = static_cast<int32>(Edge.Start);
+			Link.B = static_cast<int32>(Edge.End);
 			Link.Type = LinkType;
 			if (bBall || Settings->EdgeAttachment == EPCGExBox3DEdgeAttachment::Bounds)
 			{
-				Link.AttachToBounds();
+				Link.AttachToBounds(Bodies);
 			}
 
-			Link.Length = Link.GetAnchorDistance() * (LengthScale ? LengthScale->Read(Edge.PointIndex) : 1);
+			Link.Length = Link.GetAnchorDistance(Bodies) * (LengthScale ? LengthScale->Read(Edge.PointIndex) : 1);
 			Link.MaxBend = Settings->MaxBend;
 			Link.MaxTwist = Settings->MaxTwist;
 			if (MaxLoad)
@@ -308,15 +266,16 @@ namespace PCGExBox3DSimulateClusters
 			}
 
 			const TArray<PCGExGraphs::FEdge>& Edges = *Cluster->Edges;
-			for (int32 i = 0; i < Links.Num(); i++)
+			for (int32 i = 0; i < Edges.Num(); i++)
 			{
+				const PCGExBox3D::FLink& Link = PointBodies->Links[FirstLink + i];
 				if (BrokenWriter)
 				{
-					BrokenWriter->SetValue(Edges[i].PointIndex, Links[i].bBroken);
+					BrokenWriter->SetValue(Edges[i].PointIndex, Link.bBroken);
 				}
 				if (PeakLoadWriter)
 				{
-					PeakLoadWriter->SetValue(Edges[i].PointIndex, Links[i].PeakForce / StandardGravity);
+					PeakLoadWriter->SetValue(Edges[i].PointIndex, Link.PeakForce / StandardGravity);
 				}
 			}
 
@@ -331,18 +290,16 @@ namespace PCGExBox3DSimulateClusters
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3DSimulateClusters::FBatch::Process);
 
-		PCGEX_TYPED_CONTEXT_AND_SETTINGS(Box3DSimulateClusters)
-
-		PointBodies = MakeShared<PCGExBox3D::FPointBodies>(VtxDataFacade);
-		if (!PointBodies->Init(Settings->Body, Settings->Outputs) || !Context->Runner->InitTensors(*PointBodies))
+		FPCGExBox3DSimulateClustersContext* Context = GetContext<FPCGExBox3DSimulateClustersContext>();
+		PointBodies = Context->Runner->MakeBodies(VtxDataFacade);
+		if (!PointBodies)
 		{
-			PointBodies.Reset();
 			bIsBatchValid = false;
 			return;
 		}
 
 		PCGExMT::ParallelOrSequentialScoped(VtxDataFacade->GetNum(), [this](const PCGExMT::FScope& Scope) { PointBodies->Read(Scope); });
-		PointBodies->ReportInvalid(Context);
+		PointBodies->ReportInvalid(ExecutionContext);
 
 		TBatch<FProcessor>::Process();
 	}
@@ -382,25 +339,11 @@ namespace PCGExBox3DSimulateClusters
 				{
 					PointBodies->Bodies[Node.PointIndex].bEnabled = true;
 				}
-				PointBodies->Links.Append(Processor->Links);
+				Processor->FirstLink = PointBodies->Links.Num();
+				PointBodies->Links.Append(MoveTemp(Processor->Links));
 			}
 		}
 		return PointBodies;
-	}
-
-	void FBatch::ReturnLinks()
-	{
-		int32 Start = 0;
-		for (int32 i = 0; i < Processors.Num(); i++)
-		{
-			if (Processors[i]->bIsProcessorValid)
-			{
-				for (PCGExBox3D::FLink& Link : GetProcessorRef<FProcessor>(i)->Links)
-				{
-					Link = PointBodies->Links[Start++];
-				}
-			}
-		}
 	}
 
 	void FBatch::CompleteWork()
@@ -413,7 +356,6 @@ namespace PCGExBox3DSimulateClusters
 		if (PointBodies)
 		{
 			(void)PointBodies->ApplyResults();
-			ReturnLinks();
 			GetContext<FPCGExBox3DSimulateClustersContext>()->Runner->WriteTrajectories(*PointBodies);
 		}
 

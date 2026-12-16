@@ -7,6 +7,7 @@
 #include "Box3D/Box3DConversion.h"
 #include "Async/Fundamental/Scheduler.h"
 #include "Async/ParallelFor.h"
+#include "Core/PCGExBox3DBakedColliders.h"
 #include "Core/PCGExBox3DGeometry.h"
 
 namespace PCGExBox3D
@@ -34,72 +35,34 @@ namespace PCGExBox3D
 		// Cosine between "up" and the contact direction from which a contact holds the body up.
 		constexpr double MinSupport = 0.1;
 
-		void AddShape(const b3BodyId BodyId, const b3ShapeDef& Def, const FBoundsShape& InShape)
+		bool IsWithinReach(const FVector& V)
 		{
-			const FVector HalfSize = InShape.HalfSize.ComponentMax(FVector(MinHalfSize));
-
-			switch (InShape.Shape)
-			{
-			case EPCGExBox3DShape::Sphere:
-				AddSphere(BodyId, Def, InShape.Center, HalfSize.GetMax());
-				break;
-
-			case EPCGExBox3DShape::Capsule:
-				{
-					const int32 Axis = HalfSize.X >= HalfSize.Y && HalfSize.X >= HalfSize.Z ? 0 : HalfSize.Y >= HalfSize.Z ? 1 : 2;
-					const double Radius = FMath::Max(HalfSize[(Axis + 1) % 3], HalfSize[(Axis + 2) % 3]);
-
-					FVector Offset = FVector::ZeroVector;
-					Offset[Axis] = HalfSize[Axis] - Radius;
-					AddCapsule(BodyId, Def, InShape.Center - Offset, InShape.Center + Offset, Radius);
-					break;
-				}
-
-			default:
-				ensureMsgf(false, TEXT("Unknown Box3D shape, using a box."));
-				[[fallthrough]];
-			case EPCGExBox3DShape::Box:
-				{
-					const FVector Half = HalfSize * Convert::ToMeters;
-					const b3BoxHull Hull = b3MakeOffsetBoxHull(
-						static_cast<float>(Half.X), static_cast<float>(Half.Y), static_cast<float>(Half.Z),
-						Convert::Vector(InShape.Center));
-					b3CreateHullShape(BodyId, &Def, &Hull.base);
-					break;
-				}
-			}
+			return !V.ContainsNaN() && V.GetAbsMax() <= MaxValue;
 		}
 
-		void AddColliders(const b3WorldId WorldId, const FColliders& InColliders)
+		float LimitToFloat(const double V, const double Min)
 		{
-			b3ShapeDef ShapeDef = b3DefaultShapeDef();
-			ShapeDef.baseMaterial.friction = static_cast<float>(FMath::Max(InColliders.Friction, 0.0));
-			ShapeDef.baseMaterial.restitution = static_cast<float>(FMath::Max(InColliders.Restitution, 0.0));
-
-			b3BodyDef BodyDef = b3DefaultBodyDef();
-			BodyDef.type = b3_staticBody;
-
-			for (const FBoundsShape& Shape : InColliders.Shapes)
-			{
-				if (Shape.IsValid())
-				{
-					BodyDef.position = Convert::Position(Shape.Location);
-					BodyDef.rotation = Convert::Rotation(Shape.Rotation.GetNormalized());
-					AddShape(b3CreateBody(WorldId, &BodyDef), ShapeDef, Shape);
-				}
-			}
-
-			for (const FColliders::FPlacement& Placement : InColliders.Placements)
-			{
-				if (Placement.Geometry && Placement.Transform.IsValid() && FGeometry::HasVolume(Placement.Transform.GetScale3D()))
-				{
-					BodyDef.position = Convert::Position(Placement.Transform.GetLocation());
-					BodyDef.rotation = b3MulQuat(Convert::Rotation(Placement.Transform.GetRotation()), Placement.Geometry->GetLocalRotation());
-					Placement.Geometry->AddTo(b3CreateBody(WorldId, &BodyDef), ShapeDef, Placement.Transform.GetScale3D());
-				}
-			}
+			return static_cast<float>(FMath::Clamp(V, Min, MaxValue));
 		}
 
+		/** Huge masses overflow inside Box3D, whose steps can then never end. */
+		bool IsWithinReach(const b3BodyId BodyId)
+		{
+			const b3AABB Box = b3Body_ComputeAABB(BodyId);
+			const b3Vec3 Size = b3Sub(Box.upperBound, Box.lowerBound);
+			const b3Matrix3 InverseInertia = b3Body_GetWorldInverseRotationalInertia(BodyId);
+			return b3IsValidFloat(b3Body_GetMass(BodyId))
+				&& b3IsValidVec3(InverseInertia.cx) && b3IsValidVec3(InverseInertia.cy) && b3IsValidVec3(InverseInertia.cz)
+				&& b3IsValidVec3(Size) && FMath::Max3(Size.x, Size.y, Size.z) <= B3_HUGE;
+		}
+
+		/** Trajectories also tell where bodies hit something. */
+		bool TracksImpacts(const FSimulationSettings& InSettings)
+		{
+			return InSettings.bTrackImpacts || InSettings.TrajectorySpacing.IsSet();
+		}
+
+		/** Null if Box3D cannot simulate it. */
 		b3BodyId AddBody(const b3WorldId WorldId, const FBody& Body, const FSimulationSettings& InSettings, void* UserData)
 		{
 			b3BodyDef BodyDef = b3DefaultBodyDef();
@@ -118,29 +81,36 @@ namespace PCGExBox3D
 			BodyDef.motionLocks.angularX = Body.LockedRotation.X;
 			BodyDef.motionLocks.angularY = Body.LockedRotation.Y;
 			BodyDef.motionLocks.angularZ = Body.LockedRotation.Z;
-			BodyDef.gravityScale = static_cast<float>(Body.GravityScale);
-			BodyDef.linearDamping = static_cast<float>(FMath::Max(InSettings.LinearDamping, 0.0));
-			BodyDef.angularDamping = static_cast<float>(FMath::Max(InSettings.AngularDamping, 0.0));
-			BodyDef.sleepThreshold = static_cast<float>(FMath::Max(InSettings.RestSpeed, 0.0) * Convert::ToMeters);
+			BodyDef.gravityScale = LimitToFloat(Body.GravityScale, -MaxValue);
+			BodyDef.linearDamping = LimitToFloat(InSettings.LinearDamping, 0);
+			BodyDef.angularDamping = LimitToFloat(InSettings.AngularDamping, 0);
+			BodyDef.sleepThreshold = LimitToFloat(InSettings.RestSpeed * Convert::ToMeters, 0);
 
 			b3ShapeDef ShapeDef = b3DefaultShapeDef();
-			ShapeDef.density = static_cast<float>(FMath::Max(Body.Density, MinDensity));
-			ShapeDef.baseMaterial.friction = static_cast<float>(FMath::Max(Body.Friction, 0.0));
-			ShapeDef.baseMaterial.restitution = static_cast<float>(FMath::Max(Body.Restitution, 0.0));
-			ShapeDef.baseMaterial.rollingResistance = static_cast<float>(FMath::Max(Body.RollingResistance, 0.0));
+			ShapeDef.density = LimitToFloat(Body.Density, MinDensity);
+			ShapeDef.baseMaterial.friction = LimitToFloat(Body.Friction, 0);
+			ShapeDef.baseMaterial.restitution = static_cast<float>(FMath::Clamp(Body.Restitution, 0.0, 1.0));
+			ShapeDef.baseMaterial.rollingResistance = LimitToFloat(Body.RollingResistance, 0);
 			ShapeDef.enableContactEvents = InSettings.bTrackContacts;
-			ShapeDef.enableHitEvents = InSettings.bTrackImpacts;
+			ShapeDef.enableHitEvents = TracksImpacts(InSettings);
 
 			const b3BodyId BodyId = b3CreateBody(WorldId, &BodyDef);
+			FBodySink Sink(BodyId, ShapeDef);
 			if (Body.Geometry && FGeometry::HasVolume(Body.Scale))
 			{
-				Body.Geometry->AddTo(BodyId, ShapeDef, Body.Scale);
+				Body.Geometry->AddTo(Sink, Body.Scale);
 			}
 
 			// Box3D can refuse an extreme hull. Without a shape, the body would fall through everything.
 			if (b3Body_GetShapeCount(BodyId) == 0)
 			{
-				AddShape(BodyId, ShapeDef, Body);
+				AddBounds(Sink, Body);
+			}
+
+			if (!IsWithinReach(BodyId))
+			{
+				b3DestroyBody(BodyId);
+				return b3_nullBodyId;
 			}
 			return BodyId;
 		}
@@ -154,9 +124,18 @@ namespace PCGExBox3D
 			int32 GroupIndex = 0;
 			int32 BodyIndex = 0;
 
+			/** Null until the body is in the world, and for good if Box3D cannot simulate it. */
 			b3BodyId Id = b3_nullBodyId;
+
+			/** Null unless trajectories are recorded. */
+			TArray<FTrajectorySample>* Trajectory = nullptr;
+
 			double SettleTime = -1;
 			double MaxImpactSpeed = 0;
+
+			/** Since the last time the trajectory was sampled. */
+			double RecentImpactSpeed = 0;
+
 			bool bMoved = false;
 			bool bTouchedCollider = false;
 			bool bTouchedBody = false;
@@ -193,7 +172,9 @@ namespace PCGExBox3D
 				{
 					if (FTracked* Tracked = GetTracked(b3Shape_GetBody(ShapeId)))
 					{
-						Tracked->MaxImpactSpeed = FMath::Max(Tracked->MaxImpactSpeed, Hit.approachSpeed * Convert::ToCentimeters);
+						const double Speed = Hit.approachSpeed * Convert::ToCentimeters;
+						Tracked->MaxImpactSpeed = FMath::Max(Tracked->MaxImpactSpeed, Speed);
+						Tracked->RecentImpactSpeed = FMath::Max(Tracked->RecentImpactSpeed, Speed);
 					}
 				}
 			}
@@ -213,117 +194,70 @@ namespace PCGExBox3D
 			}
 		}
 
-		/** Samples where bodies go, after each step. */
-		class FRecorder
+		/** Samples where bodies went during the last step. Once its contacts are tracked. */
+		void RecordTrajectories(const b3WorldId WorldId, const double Spacing, const double StartTime, const double EndTime)
 		{
-		public:
-			FRecorder(FTrajectories& OutTrajectories, const TArray<FTracked>& InTracked, const TConstArrayView<TArrayView<FBody>> Groups)
-				: Trajectories(OutTrajectories), Tracked(InTracked)
+			const b3BodyEvents Events = b3World_GetBodyEvents(WorldId);
+			for (int32 i = 0; i < Events.moveCount; i++)
 			{
-				int32 NumBodies = 0;
-				TArray<int32> GroupStarts;
-				for (const TArrayView<FBody>& Group : Groups)
+				const b3BodyMoveEvent& Move = Events.moveEvents[i];
+				FTracked& Tracked = *static_cast<FTracked*>(Move.userData);
+				TArray<FTrajectorySample>& Samples = *Tracked.Trajectory;
+
+				if (Samples.IsEmpty())
 				{
-					GroupStarts.Add(NumBodies);
-					NumBodies += Group.Num();
+					const FBody& Body = *Tracked.Body;
+					Samples.Add({StartTime, Body.Location, Body.Rotation, Body.GetStartLinearVelocity().Size()});
 				}
 
-				Indices.Reserve(Tracked.Num());
-				for (const FTracked& Body : Tracked)
+				const FVector Location = Convert::Position(Move.transform.p);
+				const double Distance = FVector::Dist(Samples.Last().Location, Location);
+				const double ImpactSpeed = Tracked.RecentImpactSpeed;
+				if (Distance >= FMath::Max(Spacing, MinSampleDistance) || (ImpactSpeed > 0 && Distance >= MinSampleDistance))
 				{
-					Indices.Add(GroupStarts[Body.GroupIndex] + Body.BodyIndex);
+					const double Speed = Convert::Vector(b3Body_GetLinearVelocity(Move.bodyId)).Size();
+					Samples.Add({EndTime, Location, Convert::Rotation(Move.transform.q), Speed, ImpactSpeed});
 				}
-
-				ImpactSpeeds.SetNumZeroed(Tracked.Num());
-				Trajectories.Bodies.Reset();
-				Trajectories.Bodies.SetNum(NumBodies);
+				else if (ImpactSpeed > 0)
+				{
+					Samples.Last().ImpactSpeed = FMath::Max(Samples.Last().ImpactSpeed, ImpactSpeed);
+				}
+				Tracked.RecentImpactSpeed = 0;
 			}
+		}
 
-			void Record(const b3WorldId WorldId, const double StartTime, const double EndTime)
+		/** Ends every trajectory exactly where its body is. Once the results are in the bodies. */
+		void FinishTrajectories(const TArray<FTracked>& Tracked, const double EndTime)
+		{
+			for (const FTracked& Result : Tracked)
 			{
-				const b3ContactEvents Contacts = b3World_GetContactEvents(WorldId);
-				for (int32 i = 0; i < Contacts.hitCount; i++)
+				const FBody& Body = *Result.Body;
+				TArray<FTrajectorySample>& Samples = *Result.Trajectory;
+				if (Samples.IsEmpty())
 				{
-					const b3ContactHitEvent& Hit = Contacts.hitEvents[i];
-					for (const b3ShapeId ShapeId : {Hit.shapeIdA, Hit.shapeIdB})
-					{
-						if (const FTracked* Body = GetTracked(b3Shape_GetBody(ShapeId)))
-						{
-							double& ImpactSpeed = ImpactSpeeds[GetIndex(Body)];
-							ImpactSpeed = FMath::Max(ImpactSpeed, Hit.approachSpeed * Convert::ToCentimeters);
-						}
-					}
+					continue;
+				}
+				if (Body.bRefused)
+				{
+					Samples.Reset();
+					continue;
 				}
 
-				const b3BodyEvents Moves = b3World_GetBodyEvents(WorldId);
-				for (int32 i = 0; i < Moves.moveCount; i++)
+				const double Speed = Body.EndLinearVelocity.Size();
+				if (FVector::Dist(Samples.Last().Location, Body.Location) >= MinSampleDistance)
 				{
-					const b3BodyMoveEvent& Move = Moves.moveEvents[i];
-					const int32 Index = GetIndex(static_cast<const FTracked*>(Move.userData));
-					TArray<FTrajectorySample>& Samples = Trajectories.Bodies[Indices[Index]];
-
-					if (Samples.IsEmpty())
-					{
-						const FBody& Body = *Tracked[Index].Body;
-						Samples.Add({StartTime, Body.Location, Body.Rotation, Body.GetStartLinearVelocity().Size()});
-					}
-
-					const FVector Location = Convert::Position(Move.transform.p);
-					const double Distance = FVector::Dist(Samples.Last().Location, Location);
-					const double ImpactSpeed = ImpactSpeeds[Index];
-					if (Distance >= FMath::Max(Trajectories.Spacing, MinSampleDistance) || (ImpactSpeed > 0 && Distance >= MinSampleDistance))
-					{
-						const double Speed = Convert::Vector(b3Body_GetLinearVelocity(Move.bodyId)).Size();
-						Samples.Add({EndTime, Location, Convert::Rotation(Move.transform.q), Speed, ImpactSpeed});
-					}
-					else if (ImpactSpeed > 0)
-					{
-						Samples.Last().ImpactSpeed = FMath::Max(Samples.Last().ImpactSpeed, ImpactSpeed);
-					}
-					ImpactSpeeds[Index] = 0;
+					Samples.Add({Body.bSettled ? Body.SettleTime : EndTime, Body.Location, Body.Rotation, Speed});
+				}
+				else if (Samples.Num() > 1)
+				{
+					// It has been here since then, so the time stays.
+					FTrajectorySample& Last = Samples.Last();
+					Last.Location = Body.Location;
+					Last.Rotation = Body.Rotation;
+					Last.Speed = Speed;
 				}
 			}
-
-			/** Ends every trajectory exactly where its body is. Once the results are in the bodies. */
-			void Finish(const double EndTime)
-			{
-				for (int32 i = 0; i < Tracked.Num(); i++)
-				{
-					const FBody& Body = *Tracked[i].Body;
-					TArray<FTrajectorySample>& Samples = Trajectories.Bodies[Indices[i]];
-					if (Samples.IsEmpty())
-					{
-						continue;
-					}
-
-					const double Speed = Body.EndLinearVelocity.Size();
-					if (FVector::Dist(Samples.Last().Location, Body.Location) >= MinSampleDistance)
-					{
-						Samples.Add({Body.bSettled ? Body.SettleTime : EndTime, Body.Location, Body.Rotation, Speed});
-					}
-					else if (Samples.Num() > 1)
-					{
-						// It has been here since then, so the time stays.
-						FTrajectorySample& Last = Samples.Last();
-						Last.Location = Body.Location;
-						Last.Rotation = Body.Rotation;
-						Last.Speed = Speed;
-					}
-				}
-			}
-
-		private:
-			FTrajectories& Trajectories;
-			const TArray<FTracked>& Tracked;
-
-			/** For each tracked body, where it is in the trajectories. */
-			TArray<int32> Indices;
-
-			/** For each tracked body, since its last move. */
-			TArray<double> ImpactSpeeds;
-
-			int32 GetIndex(const FTracked* InTracked) const { return static_cast<int32>(InTracked - Tracked.GetData()); }
-		};
+		}
 
 		/** Applies a push field. */
 		class FPusher
@@ -367,7 +301,7 @@ namespace PCGExBox3D
 
 			b3Vec3 GetForce(const FTracked& InTracked) const
 			{
-				if (InTracked.Body->bFixed || !b3Body_IsAwake(InTracked.Id))
+				if (InTracked.Body->bFixed || B3_IS_NULL(InTracked.Id) || !b3Body_IsAwake(InTracked.Id))
 				{
 					return b3Vec3_zero;
 				}
@@ -382,7 +316,7 @@ namespace PCGExBox3D
 			}
 		};
 
-		void SetupLink(b3JointDef& Def, FLink& InLink, const b3BodyId A, const b3BodyId B)
+		void SetupLink(b3JointDef& Def, const FLink& InLink, const b3BodyId A, const b3BodyId B)
 		{
 			Def.bodyIdA = A;
 			Def.bodyIdB = B;
@@ -393,16 +327,16 @@ namespace PCGExBox3D
 			Def.constraintHertz = MaxLinkStiffness;
 		}
 
-		b3JointId AddBall(const b3WorldId WorldId, FLink& InLink, const b3BodyId A, const b3BodyId B)
+		b3JointId AddBall(const b3WorldId WorldId, const FLink& InLink, const FTracked& A, const FTracked& B)
 		{
 			b3SphericalJointDef Def = b3DefaultSphericalJointDef();
-			SetupLink(Def.base, InLink, A, B);
+			SetupLink(Def.base, InLink, A.Id, B.Id);
 
 			// Bending and twisting are measured from the Z axis of the joint: put it along the link.
-			const FVector Axis = (InLink.B->Location - InLink.A->Location).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+			const FVector Axis = (B.Body->Location - A.Body->Location).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
 			const FQuat Frame = FQuat::FindBetweenNormals(FVector::UpVector, Axis);
-			Def.base.localFrameA.q = Convert::Rotation((InLink.A->Rotation.GetNormalized().Inverse() * Frame).GetNormalized());
-			Def.base.localFrameB.q = Convert::Rotation((InLink.B->Rotation.GetNormalized().Inverse() * Frame).GetNormalized());
+			Def.base.localFrameA.q = Convert::Rotation((A.Body->Rotation.GetNormalized().Inverse() * Frame).GetNormalized());
+			Def.base.localFrameB.q = Convert::Rotation((B.Body->Rotation.GetNormalized().Inverse() * Frame).GetNormalized());
 
 			Def.enableTwistLimit = InLink.MaxTwist < 180;
 			Def.upperTwistAngle = static_cast<float>(FMath::DegreesToRadians(FMath::Clamp(InLink.MaxTwist, 0.0, MaxBallTwist)));
@@ -415,7 +349,7 @@ namespace PCGExBox3D
 			return b3CreateSphericalJoint(WorldId, &Def);
 		}
 
-		b3JointId AddLink(const b3WorldId WorldId, FLink& InLink, const b3BodyId A, const b3BodyId B)
+		b3JointId AddLink(const b3WorldId WorldId, const FLink& InLink, const FTracked& A, const FTracked& B)
 		{
 			if (InLink.Type == ELinkType::Ball)
 			{
@@ -423,8 +357,8 @@ namespace PCGExBox3D
 			}
 
 			b3DistanceJointDef Def = b3DefaultDistanceJointDef();
-			SetupLink(Def.base, InLink, A, B);
-			Def.length = static_cast<float>(FMath::Max(InLink.Length, MinLinkLength) * Convert::ToMeters);
+			SetupLink(Def.base, InLink, A.Id, B.Id);
+			Def.length = static_cast<float>(FMath::Clamp(InLink.Length, MinLinkLength, MaxValue) * Convert::ToMeters);
 
 			switch (InLink.Type)
 			{
@@ -433,8 +367,8 @@ namespace PCGExBox3D
 
 			case ELinkType::Spring:
 				Def.enableSpring = true;
-				Def.hertz = static_cast<float>(FMath::Max(InLink.Stiffness, 0.0));
-				Def.dampingRatio = static_cast<float>(FMath::Max(InLink.Damping, 0.0));
+				Def.hertz = LimitToFloat(InLink.Stiffness, 0);
+				Def.dampingRatio = LimitToFloat(InLink.Damping, 0);
 				break;
 
 			default:
@@ -453,70 +387,93 @@ namespace PCGExBox3D
 			return b3CreateDistanceJoint(WorldId, &Def);
 		}
 
-		/** Adds the links whose two bodies are in the world, once each. */
-		struct FLinker
+		struct FTrackedLink
 		{
-			struct FResult
+			FLink* Link = nullptr;
+
+			/** In Tracked. */
+			int32 A = INDEX_NONE;
+			int32 B = INDEX_NONE;
+
+			b3JointId Id = b3_nullJointId;
+			bool bAdded = false;
+			bool bBroken = false;
+
+			/** Of the sub steps since the last EndStep. */
+			double SumForce = 0;
+			double PeakForce = 0;
+		};
+
+		/** The links of every group whose two bodies are simulated. */
+		class FLinker
+		{
+		public:
+			FLinker(const TArray<FGroup>& InGroups, const TArray<FTracked>& InTracked)
+				: Groups(InGroups), Tracked(InTracked)
 			{
-				b3JointId Id = b3_nullJointId;
-				bool bBroken = false;
-
-				/** Of the sub steps since the last EndStep. */
-				double SumForce = 0;
-				double PeakForce = 0;
-			};
-
-			TArrayView<FLink> Links;
-			TMap<const FBody*, const FTracked*> Bodies;
-			TBitArray<> Added;
-
-			/** Kept apart from the links, so that cancelling leaves them alone. */
-			TArray<FResult> Results;
-
-			FLinker(const TArrayView<FLink> InLinks, const TArray<FTracked>& Tracked)
-				: Links(InLinks), Added(false, InLinks.Num())
-			{
-				Results.SetNum(Links.Num());
-				if (!Links.IsEmpty())
+				// Bodies are tracked in the order of the groups.
+				int32 FirstTracked = 0;
+				for (int32 GroupIndex = 0; GroupIndex < Groups.Num(); GroupIndex++)
 				{
-					Bodies.Reserve(Tracked.Num());
-					for (const FTracked& Body : Tracked)
-					{
-						Bodies.Add(Body.Body, &Body);
-					}
-				}
-			}
+					const FGroup& Group = Groups[GroupIndex];
 
-			void Add(const b3WorldId WorldId)
-			{
-				for (int32 i = 0; i < Links.Num(); i++)
-				{
-					if (Added[i] || !Links[i].IsValid())
+					// In Tracked, for each body of the group.
+					TArray<int32> Indices;
+					if (!Group.Links.IsEmpty())
 					{
-						continue;
+						Indices.Init(INDEX_NONE, Group.Bodies.Num());
 					}
-
-					const FTracked* const* A = Bodies.Find(Links[i].A);
-					const FTracked* const* B = Bodies.Find(Links[i].B);
-					if (A && B && B3_IS_NON_NULL((*A)->Id) && B3_IS_NON_NULL((*B)->Id))
+					for (; FirstTracked < Tracked.Num() && Tracked[FirstTracked].GroupIndex == GroupIndex; FirstTracked++)
 					{
-						Added[i] = true;
-						if (!(Links[i].A->bFixed && Links[i].B->bFixed))
+						if (!Indices.IsEmpty())
 						{
-							Results[i].Id = AddLink(WorldId, Links[i], (*A)->Id, (*B)->Id);
+							Indices[Tracked[FirstTracked].BodyIndex] = FirstTracked;
+						}
+					}
+
+					for (FLink& Link : Group.Links)
+					{
+						if (Link.IsValid(Group.Bodies.Num()) && Indices[Link.A] != INDEX_NONE && Indices[Link.B] != INDEX_NONE)
+						{
+							Links.Add({&Link, Indices[Link.A], Indices[Link.B]});
 						}
 					}
 				}
 			}
 
+			/** Adds the links whose two bodies are in the world, once each. */
+			void Add(const b3WorldId WorldId)
+			{
+				for (FTrackedLink& Entry : Links)
+				{
+					const FTracked& A = Tracked[Entry.A];
+					const FTracked& B = Tracked[Entry.B];
+					if (!Entry.bAdded && B3_IS_NON_NULL(A.Id) && B3_IS_NON_NULL(B.Id))
+					{
+						Entry.bAdded = true;
+						if (!(A.Body->bFixed && B.Body->bFixed))
+						{
+							Entry.Id = AddLink(WorldId, *Entry.Link, A, B);
+						}
+					}
+				}
+			}
+
+			bool CanBreak() const
+			{
+				return Links.ContainsByPredicate([](const FTrackedLink& Entry) { return Entry.Link->MaxForce > 0; });
+			}
+
+			bool IsEmpty() const { return Links.IsEmpty(); }
+
 			/** Call after each sub step. */
 			void AddForces()
 			{
-				for (FResult& Result : Results)
+				for (FTrackedLink& Entry : Links)
 				{
-					if (B3_IS_NON_NULL(Result.Id))
+					if (B3_IS_NON_NULL(Entry.Id))
 					{
-						Result.SumForce += b3Length(b3Joint_GetConstraintForce(Result.Id));
+						Entry.SumForce += b3Length(b3Joint_GetConstraintForce(Entry.Id));
 					}
 				}
 			}
@@ -524,35 +481,48 @@ namespace PCGExBox3D
 			/** Breaks the links that had to hold too much during the last step. */
 			void EndStep(const int32 NumSubSteps)
 			{
-				for (int32 i = 0; i < Results.Num(); i++)
+				for (FTrackedLink& Entry : Links)
 				{
-					FResult& Result = Results[i];
-					if (B3_IS_NULL(Result.Id))
+					if (B3_IS_NULL(Entry.Id))
 					{
 						continue;
 					}
 
-					const double Force = Result.SumForce / NumSubSteps;
-					Result.SumForce = 0;
-					Result.PeakForce = FMath::Max(Result.PeakForce, Force);
+					const double Force = Entry.SumForce / NumSubSteps;
+					Entry.SumForce = 0;
+					Entry.PeakForce = FMath::Max(Entry.PeakForce, Force);
 
-					if (Links[i].MaxForce > 0 && Force > Links[i].MaxForce)
+					if (Entry.Link->MaxForce > 0 && Force > Entry.Link->MaxForce)
 					{
-						Result.bBroken = true;
-						b3DestroyJoint(Result.Id, /*wakeAttached=*/true);
-						Result.Id = b3_nullJointId;
+						Entry.bBroken = true;
+						b3DestroyJoint(Entry.Id, /*wakeAttached=*/true);
+						Entry.Id = b3_nullJointId;
 					}
 				}
 			}
 
-			void Finish()
+			/** Writes the results into the links. */
+			void Finish() const
 			{
-				for (int32 i = 0; i < Links.Num(); i++)
+				for (const FGroup& Group : Groups)
 				{
-					Links[i].bBroken = Results[i].bBroken;
-					Links[i].PeakForce = Results[i].PeakForce;
+					for (FLink& Link : Group.Links)
+					{
+						Link.bBroken = false;
+						Link.PeakForce = 0;
+					}
+				}
+				for (const FTrackedLink& Entry : Links)
+				{
+					Entry.Link->bBroken = Entry.bBroken;
+					Entry.Link->PeakForce = Entry.PeakForce;
 				}
 			}
+
+		private:
+			const TArray<FGroup>& Groups;
+			const TArray<FTracked>& Tracked;
+			TArray<FTrackedLink> Links;
 		};
 
 		bool StartsAtRest(const FBody& Body)
@@ -574,7 +544,7 @@ namespace PCGExBox3D
 				{
 					Body.Id = AddBody(World.GetId(), *Body.Body, InSettings, &Body);
 					Body.SettleTime = 0;
-					bAnyAsleep |= !Body.Body->bFixed;
+					bAnyAsleep |= !Body.Body->bFixed && B3_IS_NON_NULL(Body.Id);
 				}
 			}
 
@@ -591,15 +561,18 @@ namespace PCGExBox3D
 
 			for (const FTracked& Body : Tracked)
 			{
-				if (Body.Body->bStartAsleep && !Body.Body->bFixed)
+				if (Body.Body->bStartAsleep && !Body.Body->bFixed && B3_IS_NON_NULL(Body.Id))
 				{
 					b3Body_SetAwake(Body.Id, false);
 				}
 			}
 		}
 
-		void FindSupport(const FTracked& Tracked, const b3Vec3 Up, TArray<b3ContactData>& Scratch)
+		void FindSupport(const FTracked& Tracked, const b3Vec3 WorldUp, TArray<b3ContactData>& Scratch)
 		{
+			// What falls upward rests on ceilings, and what does not fall is held by anything.
+			const b3Vec3 Up = b3MulSV(static_cast<float>(FMath::Sign(Tracked.Body->GravityScale)), WorldUp);
+
 			Scratch.SetNum(b3Body_GetContactCapacity(Tracked.Id), EAllowShrinking::No);
 			const int32 Num = Scratch.IsEmpty() ? 0 : b3Body_GetContactData(Tracked.Id, Scratch.GetData(), Scratch.Num());
 
@@ -658,14 +631,16 @@ namespace PCGExBox3D
 
 	bool FBoundsShape::IsValid() const
 	{
-		return !Location.ContainsNaN() && !Rotation.ContainsNaN() && Rotation.SizeSquared() > UE_SMALL_NUMBER
-			&& !Center.ContainsNaN() && !HalfSize.ContainsNaN();
+		using namespace Simulation;
+		return IsWithinReach(Location) && IsWithinReach(Center) && IsWithinReach(HalfSize)
+			&& !Rotation.ContainsNaN() && Rotation.SizeSquared() > UE_SMALL_NUMBER && FMath::IsFinite(Rotation.SizeSquared());
 	}
 
 	bool FBody::IsValid() const
 	{
+		using namespace Simulation;
 		return FBoundsShape::IsValid()
-			&& !Scale.ContainsNaN() && !LinearVelocity.ContainsNaN() && !AngularVelocity.ContainsNaN()
+			&& IsWithinReach(Scale) && IsWithinReach(LinearVelocity) && IsWithinReach(AngularVelocity)
 			&& FMath::IsFinite(Density) && FMath::IsFinite(Friction) && FMath::IsFinite(Restitution)
 			&& FMath::IsFinite(RollingResistance) && FMath::IsFinite(GravityScale);
 	}
@@ -677,16 +652,18 @@ namespace PCGExBox3D
 			: FVector(LockedPosition.X ? 0 : LinearVelocity.X, LockedPosition.Y ? 0 : LinearVelocity.Y, LockedPosition.Z ? 0 : LinearVelocity.Z);
 	}
 
-	bool FLink::IsValid() const
+	bool FLink::IsValid(const int32 InNumBodies) const
 	{
-		return A && B && A != B && !AnchorA.ContainsNaN() && !AnchorB.ContainsNaN()
+		return A >= 0 && A < InNumBodies && B >= 0 && B < InNumBodies && A != B && !AnchorA.ContainsNaN() && !AnchorB.ContainsNaN()
 			&& FMath::IsFinite(Length) && FMath::IsFinite(Stiffness) && FMath::IsFinite(Damping)
 			&& FMath::IsFinite(MaxBend) && FMath::IsFinite(MaxTwist) && FMath::IsFinite(MaxForce);
 	}
 
-	void FLink::AttachToBounds()
+	void FLink::AttachToBounds(const TConstArrayView<FBody> InBodies)
 	{
-		const FVector Line = B->Location - A->Location;
+		const FBody& BodyA = InBodies[A];
+		const FBody& BodyB = InBodies[B];
+		const FVector Line = BodyB.Location - BodyA.Location;
 		const double Distance = Line.Size();
 		if (Distance < UE_KINDA_SMALL_NUMBER)
 		{
@@ -713,115 +690,117 @@ namespace PCGExBox3D
 			return Reach;
 		};
 
-		double FromA = GetReach(*A, Direction);
-		double ToB = Distance - GetReach(*B, -Direction);
+		double FromA = GetReach(BodyA, Direction);
+		double ToB = Distance - GetReach(BodyB, -Direction);
 		if (FromA > ToB || Type == ELinkType::Ball)
 		{
 			FromA = ToB = (FromA + ToB) * 0.5;
 		}
 
-		AnchorA = A->Rotation.GetNormalized().UnrotateVector(Direction * FromA);
-		AnchorB = B->Rotation.GetNormalized().UnrotateVector(Direction * (ToB - Distance));
+		AnchorA = BodyA.Rotation.GetNormalized().UnrotateVector(Direction * FromA);
+		AnchorB = BodyB.Rotation.GetNormalized().UnrotateVector(Direction * (ToB - Distance));
 	}
 
-	double FLink::GetAnchorDistance() const
+	double FLink::GetAnchorDistance(const TConstArrayView<FBody> InBodies) const
 	{
-		return FVector::Dist(A->Location + A->Rotation.GetNormalized().RotateVector(AnchorA), B->Location + B->Rotation.GetNormalized().RotateVector(AnchorB));
+		auto GetLocation = [](const FBody& Body, const FVector& Anchor) { return Body.Location + Body.Rotation.GetNormalized().RotateVector(Anchor); };
+		return FVector::Dist(GetLocation(InBodies[A], AnchorA), GetLocation(InBodies[B], AnchorB));
 	}
 
 #pragma endregion
 
-	ESimulationResult Simulate(
-		const FSimulationSettings& InSettings,
-		const TConstArrayView<TArrayView<FBody>> Groups,
-		const FColliders& InColliders,
-		const TFunctionRef<bool()> IsCancelled,
-		const TArrayView<FLink> InOutLinks,
-		FTrajectories* OutTrajectories,
-		const IPushField* InPushField)
+	bool Simulate(FSimulation& InOutSimulation)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::Simulate);
 
 		using namespace Simulation;
 
+		const FSimulationSettings& Settings = InOutSimulation.Settings;
+		TArray<FGroup>& Groups = InOutSimulation.Groups;
+		auto IsCancelled = [&InOutSimulation] { return InOutSimulation.IsCancelled && InOutSimulation.IsCancelled(); };
+
 		TArray<FTracked> Tracked;
 		for (int32 GroupIndex = 0; GroupIndex < Groups.Num(); GroupIndex++)
 		{
-			const TArrayView<FBody>& Group = Groups[GroupIndex];
-			Tracked.Reserve(Tracked.Num() + Group.Num());
-			for (int32 BodyIndex = 0; BodyIndex < Group.Num(); BodyIndex++)
+			FGroup& Group = Groups[GroupIndex];
+			Group.Trajectories.Reset();
+			if (Settings.TrajectorySpacing)
 			{
-				if (Group[BodyIndex].IsSimulated())
+				Group.Trajectories.SetNum(Group.Bodies.Num());
+			}
+
+			Tracked.Reserve(Tracked.Num() + Group.Bodies.Num());
+			for (int32 BodyIndex = 0; BodyIndex < Group.Bodies.Num(); BodyIndex++)
+			{
+				if (Group.Bodies[BodyIndex].IsSimulated())
 				{
 					FTracked& Body = Tracked.AddDefaulted_GetRef();
-					Body.Body = &Group[BodyIndex];
+					Body.Body = &Group.Bodies[BodyIndex];
 					Body.GroupIndex = GroupIndex;
 					Body.BodyIndex = BodyIndex;
+					Body.Trajectory = Settings.TrajectorySpacing ? &Group.Trajectories[BodyIndex] : nullptr;
 				}
 			}
 		}
 
+		InOutSimulation.Duration = 0;
 		if (Tracked.IsEmpty())
 		{
-			return ESimulationResult::Success;
+			return true;
 		}
 
 		b3WorldDef Def = b3DefaultWorldDef();
-		Def.gravity = Convert::Vector(InSettings.Gravity);
+		Def.gravity = Convert::Vector(Settings.Gravity.BoundToCube(MaxValue));
 		Def.hitEventThreshold = static_cast<float>(MinImpactSpeed * Convert::ToMeters);
-		Def.workerCount = FMath::Clamp(InSettings.NumWorkers, 1, B3_MAX_WORKERS);
+		Def.workerCount = FMath::Clamp(Settings.NumWorkers, 1, B3_MAX_WORKERS);
 		Def.capacity.dynamicBodyCount = Def.capacity.dynamicShapeCount = Tracked.Num();
-		Def.capacity.staticBodyCount = Def.capacity.staticShapeCount = InColliders.Shapes.Num() + InColliders.Placements.Num();
+		Def.capacity.staticBodyCount = Def.capacity.staticShapeCount = InOutSimulation.Colliders ? InOutSimulation.Colliders->GetNumBodies() : 0;
 
-		FWorld World(Def);
+		FWorld World(Def, IsCancelled);
 		if (!World.IsValid())
 		{
-			return ESimulationResult::TooManyWorlds;
+			return false;
 		}
 
-		AddColliders(World.GetId(), InColliders);
+		if (InOutSimulation.Colliders)
+		{
+			InOutSimulation.Colliders->AddTo(World.GetId());
+		}
 
 		// Tracked must not grow from here: the bodies point into it.
-		FLinker Linker(InOutLinks, Tracked);
-		AddBodiesAtRest(World, Tracked, Linker, InSettings);
+		FLinker Linker(Groups, Tracked);
+		AddBodiesAtRest(World, Tracked, Linker, Settings);
 		for (FTracked& Body : Tracked)
 		{
 			if (!StartsAtRest(*Body.Body))
 			{
-				Body.Id = AddBody(World.GetId(), *Body.Body, InSettings, &Body);
+				Body.Id = AddBody(World.GetId(), *Body.Body, Settings, &Body);
 			}
 		}
 		Linker.Add(World.GetId());
 
-		TOptional<FRecorder> Recorder;
-		if (OutTrajectories)
-		{
-			Recorder.Emplace(*OutTrajectories, Tracked, Groups);
-		}
-
 		TOptional<FPusher> Pusher;
-		if (InPushField)
+		if (InOutSimulation.PushField)
 		{
-			Pusher.Emplace(*InPushField, Tracked, InSettings.NumWorkers);
+			Pusher.Emplace(*InOutSimulation.PushField, Tracked, Settings.NumWorkers);
 		}
 
-		const int32 StepsPerSecond = FMath::Max(InSettings.StepsPerSecond, 1);
-		const int32 SubSteps = FMath::Max(InSettings.SubSteps, 1);
+		const int32 StepsPerSecond = FMath::Max(Settings.StepsPerSecond, 1);
+		const int32 SubSteps = FMath::Max(Settings.SubSteps, 1);
 
 		// Box3D only tells what a joint held during the last sub step, which misses sudden pulls. To measure them, every sub step
 		// becomes a step of its own for Box3D.
-		const bool bMeasureLinks = !InOutLinks.IsEmpty()
-			&& (InSettings.bTrackLinks || InOutLinks.ContainsByPredicate([](const FLink& Link) { return Link.MaxForce > 0; }));
+		const bool bMeasureLinks = !Linker.IsEmpty() && (Settings.bTrackLinks || Linker.CanBreak());
 		const int32 NumParts = bMeasureLinks ? SubSteps : 1;
 		const float TimeStep = 1.0f / static_cast<float>(StepsPerSecond * NumParts);
-		const int64 NumSteps = FMath::CeilToInt64(FMath::Max(InSettings.MaxDuration, 0.0) * StepsPerSecond);
+		const int64 NumSteps = FMath::CeilToInt64(FMath::Clamp(Settings.MaxDuration, 0.0, MaxValue) * StepsPerSecond);
 
 		int64 Step = 0;
 		for (; Step < NumSteps; ++Step)
 		{
 			if (IsCancelled())
 			{
-				return ESimulationResult::Cancelled;
+				return false;
 			}
 
 			if (Pusher)
@@ -838,17 +817,17 @@ namespace PCGExBox3D
 
 				World.Step(TimeStep, SubSteps / NumParts);
 
-				if (InSettings.bTrackContacts || InSettings.bTrackImpacts)
+				if (Settings.bTrackContacts || TracksImpacts(Settings))
 				{
 					TrackContacts(World.GetId());
 				}
 
 				TrackSettling(World.GetId(), static_cast<double>(Step + 1) / StepsPerSecond);
-				if (Recorder)
+				if (Settings.TrajectorySpacing)
 				{
 					const double NumDone = static_cast<double>(Step * NumParts + Part);
 					const double NumPerSecond = static_cast<double>(StepsPerSecond) * NumParts;
-					Recorder->Record(World.GetId(), NumDone / NumPerSecond, (NumDone + 1) / NumPerSecond);
+					RecordTrajectories(World.GetId(), *Settings.TrajectorySpacing, NumDone / NumPerSecond, (NumDone + 1) / NumPerSecond);
 				}
 				if (bMeasureLinks)
 				{
@@ -860,22 +839,35 @@ namespace PCGExBox3D
 				Linker.EndStep(NumParts);
 			}
 
-			if (InSettings.bStopWhenSettled && b3World_GetAwakeBodyCount(World.GetId()) == 0)
+			if (Settings.bStopWhenSettled && b3World_GetAwakeBodyCount(World.GetId()) == 0)
 			{
 				break;
 			}
 		}
 
-		const b3Vec3 Up = Convert::Vector(-InSettings.Gravity.GetSafeNormal() * Convert::ToCentimeters);
+		InOutSimulation.Duration = static_cast<double>(FMath::Min(Step + 1, NumSteps)) / StepsPerSecond;
+
+		const b3Vec3 WorldUp = Convert::Vector(-Settings.Gravity.GetSafeNormal() * Convert::ToCentimeters);
 		TArray<b3ContactData> Contacts;
 
 		for (const FTracked& Result : Tracked)
 		{
 			FBody& Body = *Result.Body;
+			Body.bRefused = B3_IS_NULL(Result.Id);
+			if (Body.bRefused)
+			{
+				continue;
+			}
+
 			// Converting back and forth loses some precision: what never moved must not change at all.
 			if (Result.bMoved)
 			{
 				const b3WorldTransform Transform = b3Body_GetTransform(Result.Id);
+				if (!b3IsValidPosition(Transform.p) || !b3IsValidQuat(Transform.q))
+				{
+					Body.bRefused = true;
+					continue;
+				}
 				Body.Location = Convert::Position(Transform.p);
 				Body.Rotation = Convert::Rotation(Transform.q);
 			}
@@ -887,14 +879,18 @@ namespace PCGExBox3D
 			Body.bTouchedCollider = Result.bTouchedCollider;
 			Body.bTouchedBody = Result.bTouchedBody;
 			Body.bRestsOnCollider = Body.bRestsOnBody = false;
-			FindSupport(Result, Up, Contacts);
-		}
-		Linker.Finish();
-		if (Recorder)
-		{
-			Recorder->Finish(static_cast<double>(FMath::Min(Step + 1, NumSteps)) / StepsPerSecond);
+			if (Settings.bFindSupport)
+			{
+				FindSupport(Result, WorldUp, Contacts);
+			}
 		}
 
-		return ESimulationResult::Success;
+		Linker.Finish();
+		if (Settings.TrajectorySpacing)
+		{
+			FinishTrajectories(Tracked, InOutSimulation.Duration);
+		}
+
+		return true;
 	}
 }

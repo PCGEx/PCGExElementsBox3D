@@ -3,6 +3,7 @@
 
 #include "PCGExBox3DWorld.h"
 
+#include "HAL/PlatformProcess.h"
 #include "HAL/UnrealMemory.h"
 #include "Misc/ScopeLock.h"
 #include "PCGExLog.h"
@@ -28,7 +29,8 @@ namespace PCGExBox3D
 		b3SetLogFcn([](const char* Message) { UE_LOG(LogPCGEx, Warning, TEXT("Box3D: %hs"), Message); });
 	}
 
-	FWorld::FWorld(const b3WorldDef& InDef)
+	FWorld::FWorld(const b3WorldDef& InDef, const TFunctionRef<bool()> InGiveUp)
+		: Id(b3_nullWorldId)
 	{
 		b3WorldDef Def = InDef;
 		if (Def.workerCount > 1)
@@ -40,10 +42,26 @@ namespace PCGExBox3D
 			Def.userTaskContext = this;
 		}
 
-		FScopeLock Lock(&WorldRegistry::GetLock());
+		for (;;)
+		{
+			{
+				FScopeLock Lock(&WorldRegistry::GetLock());
 
-		// Box3D asserts when its table is full, instead of failing.
-		Id = b3GetWorldCount() < B3_MAX_WORLDS ? b3CreateWorld(&Def) : b3_nullWorldId;
+				// Box3D asserts when its table is full, instead of failing.
+				if (b3GetWorldCount() < B3_MAX_WORLDS)
+				{
+					Id = b3CreateWorld(&Def);
+					return;
+				}
+			}
+
+			// Rare, as each world already keeps a thread busy. A step never needs the thread that waits here.
+			if (InGiveUp())
+			{
+				return;
+			}
+			FPlatformProcess::SleepNoStats(0.005f);
+		}
 	}
 
 	FWorld::~FWorld()

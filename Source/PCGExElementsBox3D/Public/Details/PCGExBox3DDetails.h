@@ -41,7 +41,7 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DBodyDetails
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Body", meta=(PCG_Overridable))
 	FPCGExInputShorthandSelectorDouble01 Restitution = FPCGExInputShorthandSelectorDouble01(FName("Restitution"), 0.0);
 
-	/** How quickly spheres and capsules stop rolling. At 0, they can roll until the time runs out. Boxes ignore it. */
+	/** How quickly points stop rolling. At 0, spheres and capsules can roll until the time runs out. Boxes fitted to the bounds ignore it, but not boxes that come from a mesh. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Body", meta=(PCG_Overridable))
 	FPCGExInputShorthandSelectorDoubleAbs RollingResistance = FPCGExInputShorthandSelectorDoubleAbs(FName("RollingResistance"), 0.05);
 
@@ -91,9 +91,12 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DColliderDetails
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_Overridable, ClampMin=1, Units="cm"))
 	double SurfaceResolution = 100;
 
-	/** How far around the points surfaces are read, on top of the height points can fall from. Points that go further fall through. */
+	/** How far around the points of each input surfaces are read, on top of the height points can fall from. Points that go further fall through. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_Overridable, ClampMin=0, Units="cm"))
 	double SurfaceMargin = 1000;
+
+	/** False, with an error, if a value cannot be used. */
+	bool Validate(FPCGExContext* InContext) const;
 };
 
 /** How the simulation runs. */

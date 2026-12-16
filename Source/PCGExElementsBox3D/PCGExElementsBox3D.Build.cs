@@ -37,6 +37,7 @@ public class PCGExElementsBox3D : ModuleRules
 		PublicDependencyModuleNames.AddRange(
 			new[]
 			{
+				"Chaos", // triangle meshes of complex collision
 				"Core",
 				"CoreUObject",
 				"Engine",
@@ -53,7 +54,6 @@ public class PCGExElementsBox3D : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
-				"Chaos", // triangle meshes of complex collision
 				"GeometryCore", // FDynamicMesh3
 				"GeometryFramework", // UDynamicMesh
 				"PhysicsCore", // UBodySetupCore
