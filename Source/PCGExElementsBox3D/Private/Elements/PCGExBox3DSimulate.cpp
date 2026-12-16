@@ -144,7 +144,7 @@ namespace PCGExBox3DSimulate
 		{
 			const PCGExBox3D::FBody& Body = PointBodies->Bodies[i];
 			// Nothing can be said about what was left out of the simulation.
-			Keep[i] = !Body.IsSimulated() || Body.bRefused
+			Keep[i] = !Body.HasResult()
 				|| (!(Settings->bPruneUnsettled && !Body.bSettled)
 					&& !(Settings->bPruneUntouched && !Body.bTouchedCollider && !Body.bTouchedBody)
 					&& !(Settings->bPruneByDistance && Distances[i] > Settings->MaxDistance));

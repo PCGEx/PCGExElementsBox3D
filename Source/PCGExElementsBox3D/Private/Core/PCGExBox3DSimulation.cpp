@@ -20,6 +20,9 @@ namespace PCGExBox3D
 		// Box3D needs some distance between the ends of a link, in centimeters.
 		constexpr double MinLinkLength = 0.01;
 
+		// Ropes and rods shorter than this hold their ends together instead: they have no direction to pull along, and shake.
+		constexpr double MinPullLength = 0.5;
+
 		// In Hertz. Out of reach: the sub step rate is what limits it.
 		constexpr float MaxLinkStiffness = 100000;
 
@@ -131,6 +134,10 @@ namespace PCGExBox3D
 			/** Since the last time the trajectory was sampled. */
 			double RecentImpactSpeed = 0;
 
+			/** Steps that ended at a speed Box3D does not allow. */
+			int32 NumRunawaySteps = 0;
+
+			bool bBlewUp = false;
 			bool bMoved = false;
 			bool bTouchedCollider = false;
 			bool bTouchedBody = false;
@@ -232,7 +239,7 @@ namespace PCGExBox3D
 				{
 					continue;
 				}
-				if (Body.bRefused)
+				if (!Body.HasResult())
 				{
 					Samples.Reset();
 					continue;
@@ -350,6 +357,12 @@ namespace PCGExBox3D
 			{
 				return AddBall(WorldId, InLink, A, B);
 			}
+			if (InLink.Type != ELinkType::Spring && InLink.Length < MinPullLength)
+			{
+				b3SphericalJointDef Def = b3DefaultSphericalJointDef();
+				SetupLink(Def.base, InLink, A.Id, B.Id);
+				return b3CreateSphericalJoint(WorldId, &Def);
+			}
 
 			b3DistanceJointDef Def = b3DefaultDistanceJointDef();
 			SetupLink(Def.base, InLink, A.Id, B.Id);
@@ -381,6 +394,36 @@ namespace PCGExBox3D
 
 			return b3CreateDistanceJoint(WorldId, &Def);
 		}
+
+		/** Which tracked bodies hold together. */
+		class FBodySets
+		{
+		public:
+			explicit FBodySets(const int32 InNum)
+			{
+				Parents.SetNumUninitialized(InNum);
+				for (int32 i = 0; i < InNum; i++)
+				{
+					Parents[i] = i;
+				}
+			}
+
+			/** The same for every body of a set. */
+			int32 Find(int32 Index)
+			{
+				while (Parents[Index] != Index)
+				{
+					Parents[Index] = Parents[Parents[Index]];
+					Index = Parents[Index];
+				}
+				return Index;
+			}
+
+			void Join(const int32 A, const int32 B) { Parents[Find(A)] = Find(B); }
+
+		private:
+			TArray<int32> Parents;
+		};
 
 		struct FTrackedLink
 		{
@@ -461,6 +504,32 @@ namespace PCGExBox3D
 
 			bool IsEmpty() const { return Links.IsEmpty(); }
 
+			/** Joins the bodies that links hold together. Fixed bodies hold others without joining them. */
+			void Join(FBodySets& Sets) const
+			{
+				for (const FTrackedLink& Entry : Links)
+				{
+					if (B3_IS_NON_NULL(Entry.Id) && !Tracked[Entry.A].Body->bFixed && !Tracked[Entry.B].Body->bFixed)
+					{
+						Sets.Join(Entry.A, Entry.B);
+					}
+				}
+			}
+
+			/** Forgets the links of the bodies that blew up, whose joints go with them. */
+			void RemoveBlownUp()
+			{
+				for (FTrackedLink& Entry : Links)
+				{
+					if (Tracked[Entry.A].bBlewUp || Tracked[Entry.B].bBlewUp)
+					{
+						Entry.Id = b3_nullJointId;
+						Entry.bBroken = false;
+						Entry.SumForce = Entry.PeakForce = 0;
+					}
+				}
+			}
+
 			/** Call after each sub step. */
 			void AddForces()
 			{
@@ -518,6 +587,306 @@ namespace PCGExBox3D
 			const TArray<FGroup>& Groups;
 			const TArray<FTracked>& Tracked;
 			TArray<FTrackedLink> Links;
+		};
+
+		/**
+		 * Takes out what blows up, with everything that links hold to it. Links under too much tension can throw bodies around faster
+		 * and faster: their speeds then stop being numbers, and Box3D soon never returns from a step. Call after each step.
+		 */
+		void TakeOutBlownUp(const b3WorldId WorldId, const float MaxSpeed, TArray<FTracked>& Tracked, FLinker& Linker)
+		{
+			// Can still calm down by itself for that long.
+			constexpr int32 MaxRunawaySteps = 10;
+
+			bool bAny = false;
+			const b3BodyEvents Events = b3World_GetBodyEvents(WorldId);
+			for (int32 i = 0; i < Events.moveCount; i++)
+			{
+				const b3BodyMoveEvent& Move = Events.moveEvents[i];
+				const b3Vec3 Speed = b3Body_GetLinearVelocity(Move.bodyId);
+
+				const bool bValid = b3IsValidVec3(Speed) && b3IsValidVec3(b3Body_GetAngularVelocity(Move.bodyId)) && b3IsValidPosition(Move.transform.p);
+				if (bValid && b3LengthSquared(Speed) <= MaxSpeed * MaxSpeed)
+				{
+					continue;
+				}
+
+				FTracked& Body = *static_cast<FTracked*>(Move.userData);
+				Body.NumRunawaySteps++;
+				Body.bBlewUp = !bValid || Body.NumRunawaySteps >= MaxRunawaySteps;
+				bAny |= Body.bBlewUp;
+			}
+
+			if (!bAny)
+			{
+				return;
+			}
+
+			FBodySets Sets(Tracked.Num());
+			Linker.Join(Sets);
+
+			TSet<int32> BlownUp;
+			for (int32 i = 0; i < Tracked.Num(); i++)
+			{
+				if (Tracked[i].bBlewUp)
+				{
+					BlownUp.Add(Sets.Find(i));
+				}
+			}
+			for (int32 i = 0; i < Tracked.Num(); i++)
+			{
+				if (B3_IS_NON_NULL(Tracked[i].Id) && BlownUp.Contains(Sets.Find(i)))
+				{
+					Tracked[i].bBlewUp = true;
+					b3DestroyBody(Tracked[i].Id);
+					Tracked[i].Id = b3_nullBodyId;
+				}
+			}
+			Linker.RemoveBlownUp();
+		}
+
+		/**
+		 * Puts to rest the bodies that do not go anywhere, even if they shake or a few of them still move. Box3D looks at the speed of
+		 * each one at every step instead, so a single one keeps everything it touches or is linked to awake.
+		 */
+		class FRestFinder
+		{
+		public:
+			/** InStepsPerSecond is how often Update is called. */
+			FRestFinder(const TArray<FTracked>& InTracked, const FLinker& InLinker, const double InRestSpeed, const double InMaxRestless, const int32 InStepsPerSecond)
+				: Tracked(InTracked)
+				, Linker(InLinker)
+				, MaxDistance(InRestSpeed * Period * Convert::ToMeters)
+				, MaxRestless(InMaxRestless)
+				, PeriodSteps(FMath::Max(FMath::CeilToInt32(InStepsPerSecond * Period), 1))
+				, CheckSteps(FMath::Max(PeriodSteps / 2, 1))
+			{
+				States.SetNum(Tracked.Num());
+				for (int32 i = 0; i < Tracked.Num(); i++)
+				{
+					const FBody& Body = *Tracked[i].Body;
+					States[i].Radius = (Body.Center.Size() + Body.HalfSize.Size()) * Convert::ToMeters;
+				}
+			}
+
+			/** Call after each step, before its body events are read: they also tell who was put to rest. */
+			void Update(const b3WorldId WorldId)
+			{
+				Step++;
+
+				const b3BodyEvents Events = b3World_GetBodyEvents(WorldId);
+				for (int32 i = 0; i < Events.moveCount; i++)
+				{
+					const b3BodyMoveEvent& Move = Events.moveEvents[i];
+					FState& State = States[static_cast<int32>(static_cast<const FTracked*>(Move.userData) - Tracked.GetData())];
+
+					const bool bWasAsleep = State.LastSeen != Step - 1;
+					State.Near.Update(Move.transform, State.Radius, bWasAsleep ? -1 : MaxDistance, Step);
+					State.Far.Update(Move.transform, State.Radius, bWasAsleep ? -1 : MaxDistance * MaxRestlessSpeed, Step);
+					State.LastSeen = Step;
+				}
+
+				if (Step % CheckSteps == 0)
+				{
+					PutToRest();
+				}
+			}
+
+		private:
+			/** Seconds. As long as Box3D waits before it puts slow bodies to sleep. */
+			static constexpr double Period = 0.5;
+
+			/** Times the rest speed. What goes further than that still falls or slides, and keeps all the others awake. */
+			static constexpr double MaxRestlessSpeed = 20;
+
+			struct FReference
+			{
+				/** Where the body was when it last went too far from its previous place. */
+				b3WorldTransform Place;
+				int64 LastMoved = 0;
+
+				void Update(const b3WorldTransform& Transform, const double Radius, const double InMaxDistance, const int64 InStep)
+				{
+					if (InMaxDistance < 0 || GetDistance(Place, Transform, Radius) > InMaxDistance)
+					{
+						Place = Transform;
+						LastMoved = InStep;
+					}
+				}
+			};
+
+			struct FState
+			{
+				FReference Near;
+				FReference Far;
+
+				/** The last step that moved the body at all. */
+				int64 LastSeen = -1;
+
+				/** How far from its location the body can reach, in meters. */
+				double Radius = 0;
+			};
+
+			const TArray<FTracked>& Tracked;
+			const FLinker& Linker;
+			const double MaxDistance;
+			const double MaxRestless;
+			const int32 PeriodSteps;
+			const int32 CheckSteps;
+
+			TArray<FState> States;
+			int64 Step = 0;
+
+			/** How far the farthest point of the body went, in meters. */
+			static double GetDistance(const b3WorldTransform& From, const b3WorldTransform& To, const double Radius)
+			{
+				const b3Quat Turn = b3MulQuat(b3Conjugate(From.q), To.q);
+				return b3Length(b3SubPos(To.p, From.p)) + 2.0 * b3Length(Turn.v) * Radius;
+			}
+
+			bool IsAwake(const int32 Index) const { return States[Index].LastSeen == Step && B3_IS_NON_NULL(Tracked[Index].Id) && b3Body_IsAwake(Tracked[Index].Id); }
+			bool IsCalm(const int32 Index) const { return Step - States[Index].Near.LastMoved >= PeriodSteps; }
+			bool IsOnItsWay(const int32 Index) const { return Step - States[Index].Far.LastMoved < PeriodSteps; }
+
+			/** Box3D puts whole islands to sleep: bodies that touch or are linked. */
+			void PutToRest() const
+			{
+				TArray<int32> Awake;
+				bool bAnyCalm = false;
+				for (int32 i = 0; i < Tracked.Num(); i++)
+				{
+					if (IsAwake(i))
+					{
+						Awake.Add(i);
+						bAnyCalm |= IsCalm(i);
+					}
+				}
+				if (!bAnyCalm)
+				{
+					return;
+				}
+
+				FBodySets Islands(Tracked.Num());
+				Linker.Join(Islands);
+
+				TArray<b3ContactData> Contacts;
+				for (const int32 i : Awake)
+				{
+					Contacts.SetNum(b3Body_GetContactCapacity(Tracked[i].Id), EAllowShrinking::No);
+					const int32 Num = Contacts.IsEmpty() ? 0 : b3Body_GetContactData(Tracked[i].Id, Contacts.GetData(), Contacts.Num());
+					for (int32 c = 0; c < Num; c++)
+					{
+						for (const b3ShapeId ShapeId : {Contacts[c].shapeIdA, Contacts[c].shapeIdB})
+						{
+							const FTracked* Other = GetTracked(b3Shape_GetBody(ShapeId));
+							if (Other && !Other->Body->bFixed)
+							{
+								Islands.Join(i, static_cast<int32>(Other - Tracked.GetData()));
+							}
+						}
+					}
+				}
+
+				struct FIsland
+				{
+					int32 Num = 0;
+					int32 NumRestless = 0;
+					bool bOnItsWay = false;
+				};
+				TMap<int32, FIsland> Counts;
+				for (const int32 i : Awake)
+				{
+					FIsland& Island = Counts.FindOrAdd(Islands.Find(i));
+					Island.Num++;
+					Island.NumRestless += !IsCalm(i);
+					Island.bOnItsWay |= IsOnItsWay(i);
+				}
+				for (const int32 i : Awake)
+				{
+					// The first body of an island takes the others with it.
+					const FIsland& Island = Counts[Islands.Find(i)];
+					if (!Island.bOnItsWay && Island.NumRestless <= Island.Num * MaxRestless && b3Body_IsAwake(Tracked[i].Id))
+					{
+						b3Body_SetAwake(Tracked[i].Id, false);
+					}
+				}
+			}
+		};
+
+		/** Grows the damping once the fall is over: more damping during it would change where bodies land. */
+		class FDampingGrower
+		{
+		public:
+			FDampingGrower(const TArray<FTracked>& InTracked, const FSimulationSettings& InSettings)
+				: Tracked(InTracked)
+				, Settings(InSettings)
+				, StepsPerSecond(FMath::Max(InSettings.StepsPerSecond, 1))
+				, Interval(FMath::Max(StepsPerSecond / 10, 1))
+			{
+			}
+
+			/** Call before each step. */
+			void Update(const b3WorldId WorldId, const int64 Step)
+			{
+				if (bDone)
+				{
+					return;
+				}
+				if (StartStep < 0)
+				{
+					StartStep = IsFallOver(WorldId) ? Step : -1;
+				}
+				else if ((Step - StartStep) % Interval == 0)
+				{
+					Grow(static_cast<double>(Step - StartStep) / StepsPerSecond);
+				}
+			}
+
+		private:
+			const TArray<FTracked>& Tracked;
+			const FSimulationSettings& Settings;
+			const int32 StepsPerSecond;
+			const int32 Interval;
+
+			double Peak = 0;
+			int64 StartStep = -1;
+			bool bDone = false;
+
+			/** Once little is left of the most that bodies ever moved together. */
+			bool IsFallOver(const b3WorldId WorldId)
+			{
+				constexpr double MaxLeft = 0.03;
+
+				double Energy = 0;
+				const b3BodyEvents Events = b3World_GetBodyEvents(WorldId);
+				for (int32 i = 0; i < Events.moveCount; i++)
+				{
+					Energy += b3LengthSquared(b3Body_GetLinearVelocity(Events.moveEvents[i].bodyId));
+				}
+				Peak = FMath::Max(Peak, Energy);
+				return Energy < Peak * MaxLeft;
+			}
+
+			void Grow(const double Time)
+			{
+				const double Growth = Settings.DampingGrowth * Time;
+				auto Add = [Growth](const double Damping)
+				{
+					return LimitToFloat(FMath::Max(Damping, FMath::Min(Damping + Growth, FSimulationSettings::MaxGrownDamping)), 0);
+				};
+				const float Linear = Add(Settings.LinearDamping);
+				const float Angular = Add(Settings.AngularDamping);
+
+				for (const FTracked& Body : Tracked)
+				{
+					if (!Body.Body->bFixed && B3_IS_NON_NULL(Body.Id))
+					{
+						b3Body_SetLinearDamping(Body.Id, Linear);
+						b3Body_SetAngularDamping(Body.Id, Angular);
+					}
+				}
+				bDone = FMath::Min(Settings.LinearDamping, Settings.AngularDamping) + Growth >= FSimulationSettings::MaxGrownDamping;
+			}
 		};
 
 		bool StartsAtRest(const FBody& Body)
@@ -774,12 +1143,32 @@ namespace PCGExBox3D
 		const float TimeStep = 1.0f / static_cast<float>(StepsPerSecond * NumParts);
 		const int64 NumSteps = FMath::CeilToInt64(FMath::Clamp(Settings.MaxDuration, 0.0, MaxValue) * StepsPerSecond);
 
+		// Box3D limits speeds before it solves a sub step, so only bodies that are blowing up end one much faster than that.
+		const float RunawaySpeed = Def.maximumLinearSpeed * 1.5f;
+
+		TOptional<FRestFinder> RestFinder;
+		if (Settings.MaxRestless && Settings.RestSpeed > 0)
+		{
+			RestFinder.Emplace(Tracked, Linker, Settings.RestSpeed, *Settings.MaxRestless, StepsPerSecond * NumParts);
+		}
+
+		TOptional<FDampingGrower> DampingGrower;
+		if (Settings.DampingGrowth > 0)
+		{
+			DampingGrower.Emplace(Tracked, Settings);
+		}
+
 		int64 Step = 0;
 		for (; Step < NumSteps; ++Step)
 		{
 			if (IsCancelled())
 			{
 				return false;
+			}
+
+			if (DampingGrower)
+			{
+				DampingGrower->Update(World.GetId(), Step);
 			}
 
 			if (Pusher)
@@ -801,6 +1190,10 @@ namespace PCGExBox3D
 					TrackContacts(World.GetId());
 				}
 
+				if (RestFinder)
+				{
+					RestFinder->Update(World.GetId());
+				}
 				TrackSettling(World.GetId(), static_cast<double>(Step + 1) / StepsPerSecond);
 				if (Settings.TrajectorySpacing)
 				{
@@ -812,6 +1205,7 @@ namespace PCGExBox3D
 				{
 					Linker.AddForces();
 				}
+				TakeOutBlownUp(World.GetId(), RunawaySpeed, Tracked, Linker);
 			}
 			if (bMeasureLinks)
 			{
@@ -832,8 +1226,9 @@ namespace PCGExBox3D
 		for (const FTracked& Result : Tracked)
 		{
 			FBody& Body = *Result.Body;
-			Body.bRefused = B3_IS_NULL(Result.Id);
-			if (Body.bRefused)
+			Body.bBlewUp = Result.bBlewUp;
+			Body.bRefused = B3_IS_NULL(Result.Id) && !Body.bBlewUp;
+			if (Body.bRefused || Body.bBlewUp)
 			{
 				continue;
 			}
@@ -844,7 +1239,7 @@ namespace PCGExBox3D
 				const b3WorldTransform Transform = b3Body_GetTransform(Result.Id);
 				if (!b3IsValidPosition(Transform.p) || !b3IsValidQuat(Transform.q))
 				{
-					Body.bRefused = true;
+					Body.bBlewUp = true;
 					continue;
 				}
 				Body.Location = Convert::Position(Transform.p);

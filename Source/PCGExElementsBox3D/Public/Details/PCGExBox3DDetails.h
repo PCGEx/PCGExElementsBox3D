@@ -127,6 +127,10 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DSimulationDetails
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Simulation", meta=(PCG_Overridable, ClampMin=0))
 	double AngularDamping = 0;
 
+	/** Added to both dampings every simulated second, until they reach 5. Only starts once the fall is over, so that points land where they would have. What hangs stops swinging much sooner, and points that still slide can stop elsewhere. 0 keeps them constant. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Simulation", meta=(PCG_Overridable, ClampMin=0))
+	double DampingGrowth = 0;
+
 	/** Longest simulated time, in seconds. Points still moving at that point stay where they are, even in mid-air. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Simulation", meta=(PCG_Overridable, ClampMin=0, Units="s"))
 	double MaxDuration = 30;
@@ -138,6 +142,14 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DSimulationDetails
 	/** Points slower than this can come to rest. All the points that touch or are connected must be, so one that jitters keeps the others awake: raise it if large piles or nets take too long to settle. At 0, only points that do not move at all can. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Simulation", meta=(PCG_Overridable, ClampMin=0, Units="cm/s"))
 	double RestSpeed = 5;
+
+	/** Do not wait for points that shake in place, or for a few that still fidget. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Simulation", meta=(PCG_Overridable, InlineEditConditionToggle))
+	bool bIgnoreJitter = true;
+
+	/** Do not wait for points that shake in place, nor for this many that still fidget, in percent of the points that touch or are connected. They all come to rest together once the others go nowhere for half a second. Otherwise, a single one can keep a whole net awake until the time runs out. Does not change where points go before that. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Simulation", meta=(PCG_Overridable, DisplayName="Ignore Jitter", EditCondition="bIgnoreJitter", ClampMin=0, ClampMax=100, Units="Percent"))
+	double MaxRestless = 10;
 
 	/** Simulation steps per simulated second. More is slower, and handles fast or small points better. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Simulation", AdvancedDisplay, meta=(PCG_Overridable, ClampMin=10, ClampMax=1000))

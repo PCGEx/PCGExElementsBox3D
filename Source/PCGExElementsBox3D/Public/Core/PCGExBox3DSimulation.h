@@ -57,6 +57,9 @@ namespace PCGExBox3D
 		/** Too large or too heavy for Box3D, although every value is fine on its own: the body was left out, and is unchanged. */
 		bool bRefused = false;
 
+		/** Thrown around so hard that Box3D could not go on: the body was taken out with everything its links hold, and is unchanged. */
+		bool bBlewUp = false;
+
 		/** At rest when the simulation ended. */
 		bool bSettled = false;
 
@@ -85,6 +88,9 @@ namespace PCGExBox3D
 
 		/** Enabled and valid. */
 		bool IsSimulated() const { return bEnabled && IsValid(); }
+
+		/** Once simulated: whether the body is where the simulation put it. If not, it is unchanged and its other results mean nothing. */
+		bool HasResult() const { return IsSimulated() && !bRefused && !bBlewUp; }
 	};
 
 	enum class ELinkType : uint8
@@ -206,6 +212,11 @@ namespace PCGExBox3D
 		double LinearDamping = 0;
 		double AngularDamping = 0;
 
+		/** Added to both dampings every simulated second once the fall is over, until they reach MaxGrownDamping. */
+		double DampingGrowth = 0;
+
+		static constexpr double MaxGrownDamping = 5;
+
 		int32 StepsPerSecond = 60;
 		int32 SubSteps = 4;
 
@@ -216,6 +227,12 @@ namespace PCGExBox3D
 
 		/** cm/s. Bodies come to rest when everything they are in contact or linked with stays slower than this for half a second. */
 		double RestSpeed = 5;
+
+		/**
+		 * When set, bodies that touch or are linked also come to rest when no more than this part of them, from 0 to 1, still goes
+		 * somewhere over half a second. The others can shake, or be a few slow ones. Does not change where bodies go until then.
+		 */
+		TOptional<double> MaxRestless;
 
 		bool bTrackContacts = false;
 		bool bTrackImpacts = false;

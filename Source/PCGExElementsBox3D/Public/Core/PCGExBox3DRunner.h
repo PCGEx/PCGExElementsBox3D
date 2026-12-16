@@ -114,6 +114,9 @@ namespace PCGExBox3D
 		// For Report.
 		std::atomic<int32> NumMissingAttribute{0};
 		std::atomic<int32> NumRefused{0};
+		std::atomic<int32> NumBlownUp{0};
+		std::atomic<int32> NumUnstableEdges{0};
+		std::atomic<int32> NumStretchedEdges{0};
 		std::atomic<int32> NumEscaped{0};
 	};
 }

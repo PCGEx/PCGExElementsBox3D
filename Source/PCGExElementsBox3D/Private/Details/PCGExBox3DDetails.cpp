@@ -46,13 +46,18 @@ bool FPCGExBox3DSimulationDetails::Init(FPCGExContext* InContext, PCGExBox3D::FS
 	OutSettings.Gravity = Gravity;
 	OutSettings.LinearDamping = LinearDamping;
 	OutSettings.AngularDamping = AngularDamping;
+	OutSettings.DampingGrowth = DampingGrowth;
 	OutSettings.StepsPerSecond = FMath::Clamp(StepsPerSecond, 10, 1000);
 	OutSettings.SubSteps = FMath::Clamp(SubSteps, 1, 64);
 	OutSettings.MaxDuration = MaxDuration;
 	OutSettings.bStopWhenSettled = bStopWhenSettled;
 	OutSettings.RestSpeed = RestSpeed;
+	if (bIgnoreJitter)
+	{
+		OutSettings.MaxRestless = FMath::Clamp(MaxRestless, 0.0, 100.0) / 100;
+	}
 
-	if (Gravity.ContainsNaN() || !FMath::IsFinite(LinearDamping) || !FMath::IsFinite(AngularDamping) || !FMath::IsFinite(MaxDuration) || !FMath::IsFinite(RestSpeed))
+	if (Gravity.ContainsNaN() || !FMath::IsFinite(LinearDamping) || !FMath::IsFinite(AngularDamping) || !FMath::IsFinite(DampingGrowth) || !FMath::IsFinite(MaxDuration) || !FMath::IsFinite(RestSpeed) || !FMath::IsFinite(MaxRestless))
 	{
 		PCGE_LOG_C(Error, GraphAndLog, InContext, FTEXT("Gravity, damping, duration and rest speed must be finite numbers."));
 		return false;

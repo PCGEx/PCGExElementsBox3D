@@ -37,6 +37,57 @@ namespace PCGExBox3D
 
 #pragma endregion
 
+	namespace Runner
+	{
+		/**
+		 * Links much shorter than the ones next to them, which shake under tension, where it shows: their bodies did not come to rest.
+		 */
+		int32 CountUnstable(const TConstArrayView<FBody> InBodies, const TConstArrayView<FLink> InLinks)
+		{
+			constexpr double MinRatio = 0.25;
+
+			TArray<double> Longest;
+			Longest.SetNumZeroed(InBodies.Num());
+			for (const FLink& Link : InLinks)
+			{
+				if (Link.IsValid(InBodies.Num()))
+				{
+					Longest[Link.A] = FMath::Max(Longest[Link.A], Link.Length);
+					Longest[Link.B] = FMath::Max(Longest[Link.B], Link.Length);
+				}
+			}
+
+			int32 Num = 0;
+			for (const FLink& Link : InLinks)
+			{
+				if (Link.Type != ELinkType::Ball && Link.IsValid(InBodies.Num()) && Link.Length < FMath::Max(Longest[Link.A], Longest[Link.B]) * MinRatio)
+				{
+					auto IsRestless = [](const FBody& Body) { return Body.IsSimulated() && !Body.bRefused && !Body.bSettled; };
+					Num += IsRestless(InBodies[Link.A]) || IsRestless(InBodies[Link.B]);
+				}
+			}
+			return Num;
+		}
+
+		/** Ropes and rods that could not keep their length. */
+		int32 CountStretched(const TConstArrayView<FBody> InBodies, const TConstArrayView<FLink> InLinks)
+		{
+			constexpr double MaxRatio = 1.1;
+			constexpr double MinStretch = 1;
+
+			int32 Num = 0;
+			for (const FLink& Link : InLinks)
+			{
+				if ((Link.Type == ELinkType::Rope || Link.Type == ELinkType::Rod) && !Link.bBroken && Link.IsValid(InBodies.Num())
+					&& InBodies[Link.A].HasResult() && InBodies[Link.B].HasResult())
+				{
+					Num += Link.GetAnchorDistance(InBodies) > FMath::Max(Link.Length * MaxRatio, Link.Length + MinStretch);
+				}
+			}
+			return Num;
+		}
+	}
+
 #pragma region FRunner
 
 	FRunner::FRunner(FPCGExContext* InContext, const FRunnerSettings& InSettings, const TSharedRef<FCollisionInputs>& InCollisionInputs)
@@ -235,20 +286,25 @@ namespace PCGExBox3D
 			NumLocalBodies, NumLocalLinks, Simulation.Duration, Simulation.Settings.NumWorkers, (FPlatformTime::Seconds() - StartTime) * 1000);
 
 		int32 NumLocalRefused = 0;
+		int32 NumLocalBlownUp = 0;
 		int32 NumLocalEscaped = 0;
 		for (int32 i = 0; i < InInputs.Num(); i++)
 		{
 			InInputs[i]->Trajectories = MoveTemp(Simulation.Groups[i].Trajectories);
+			NumUnstableEdges += Runner::CountUnstable(InInputs[i]->Bodies, InInputs[i]->Links);
+			NumStretchedEdges += Runner::CountStretched(InInputs[i]->Bodies, InInputs[i]->Links);
 
 			for (const FBody& Body : InInputs[i]->Bodies)
 			{
 				NumLocalRefused += Body.bRefused;
+				NumLocalBlownUp += Body.bBlewUp;
 
 				// What came to rest out there is held by something else.
-				NumLocalEscaped += Body.IsSimulated() && !Body.bRefused && !Body.bSettled && CollisionInputs->GetColliderSources().IsOverUnreadSurface(Body.Location);
+				NumLocalEscaped += Body.HasResult() && !Body.bSettled && CollisionInputs->GetColliderSources().IsOverUnreadSurface(Body.Location);
 			}
 		}
 		NumRefused += NumLocalRefused;
+		NumBlownUp += NumLocalBlownUp;
 		NumEscaped += NumLocalEscaped;
 	}
 
@@ -263,6 +319,21 @@ namespace PCGExBox3D
 		{
 			PCGEX_LOG_INVALID_INPUT(Context, FText::Format(
 				FTEXT("{0} point(s) are too large or too heavy to be simulated, and stay where they are. Boxes as dense as water can be about 2 km wide."), FText::AsNumber(NumRefused.load())));
+		}
+		if (NumBlownUp > 0)
+		{
+			PCGEX_LOG_INVALID_INPUT(Context, FText::Format(
+				FTEXT("{0} point(s) were thrown around so hard that they had to be taken out of the simulation, with everything their edges hold. They stay where they were."), FText::AsNumber(NumBlownUp.load())));
+		}
+		if (NumUnstableEdges > 0)
+		{
+			PCGEX_LOG_INVALID_INPUT(Context, FText::Format(
+				FTEXT("{0} edge(s) are much shorter than the ones next to them, which makes clusters shake, and their points did not come to rest. Use edges of similar lengths: Subdivide Edges can do it with Redistribute Evenly."), FText::AsNumber(NumUnstableEdges.load())));
+		}
+		if (NumStretchedEdges > 0)
+		{
+			PCGEX_LOG_INVALID_INPUT(Context, FText::Format(
+				FTEXT("{0} edge(s) ended more than 10% longer than they should. Either they are too short to reach from one pinned point to another, or around what is in between: increase Length Scale. Or too much hangs from them: increase Sub Steps."), FText::AsNumber(NumStretchedEdges.load())));
 		}
 		if (NumEscaped > 0)
 		{
