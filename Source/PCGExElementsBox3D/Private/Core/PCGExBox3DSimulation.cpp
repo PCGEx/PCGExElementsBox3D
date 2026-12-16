@@ -94,8 +94,11 @@ namespace PCGExBox3D
 			BodyDef.userData = UserData;
 			BodyDef.position = Convert::Position(Body.Location);
 			BodyDef.rotation = Convert::Rotation(Body.Rotation.GetNormalized());
-			BodyDef.linearVelocity = Convert::Vector(Body.LinearVelocity);
-			BodyDef.angularVelocity = Convert::AngularVelocity(Body.AngularVelocity);
+			if (!Body.bStartAsleep)
+			{
+				BodyDef.linearVelocity = Convert::Vector(Body.LinearVelocity);
+				BodyDef.angularVelocity = Convert::AngularVelocity(Body.AngularVelocity);
+			}
 			BodyDef.gravityScale = static_cast<float>(Body.GravityScale);
 			BodyDef.linearDamping = static_cast<float>(FMath::Max(InSettings.LinearDamping, 0.0));
 			BodyDef.angularDamping = static_cast<float>(FMath::Max(InSettings.AngularDamping, 0.0));
@@ -129,6 +132,7 @@ namespace PCGExBox3D
 			b3BodyId Id = b3_nullBodyId;
 			double SettleTime = -1;
 			double MaxImpactSpeed = 0;
+			bool bMoved = false;
 			bool bTouchedCollider = false;
 			bool bTouchedBody = false;
 		};
@@ -175,9 +179,46 @@ namespace PCGExBox3D
 			const b3BodyEvents Events = b3World_GetBodyEvents(WorldId);
 			for (int32 i = 0; i < Events.moveCount; i++)
 			{
+				FTracked* Tracked = static_cast<FTracked*>(Events.moveEvents[i].userData);
+				Tracked->bMoved = true;
 				if (Events.moveEvents[i].fellAsleep)
 				{
-					static_cast<FTracked*>(Events.moveEvents[i].userData)->SettleTime = Time;
+					Tracked->SettleTime = Time;
+				}
+			}
+		}
+
+		/**
+		 * Adds the bodies that start asleep. Box3D can create bodies asleep, but such bodies know nothing of each other: they are
+		 * added awake instead, and put to sleep once in contact, so that they wake up together and know what they rest on.
+		 */
+		void AddSleepingBodies(FWorld& World, TArray<FTracked>& Tracked, const FSimulationSettings& InSettings)
+		{
+			bool bAny = false;
+			for (FTracked& Body : Tracked)
+			{
+				if (Body.Body->bStartAsleep)
+				{
+					Body.Id = AddBody(World.GetId(), *Body.Body, InSettings, &Body);
+					Body.SettleTime = 0;
+					bAny = true;
+				}
+			}
+
+			if (!bAny)
+			{
+				return;
+			}
+
+			// Without any time to spend, a step finds the contacts and moves nothing.
+			World.Step(0, 1);
+			TrackContacts(World.GetId());
+
+			for (const FTracked& Body : Tracked)
+			{
+				if (Body.Body->bStartAsleep)
+				{
+					b3Body_SetAwake(Body.Id, false);
 				}
 			}
 		}
@@ -300,9 +341,13 @@ namespace PCGExBox3D
 		AddColliders(World.GetId(), InColliders);
 
 		// Tracked must not grow from here: the bodies point into it.
+		AddSleepingBodies(World, Tracked, InSettings);
 		for (FTracked& Body : Tracked)
 		{
-			Body.Id = AddBody(World.GetId(), *Body.Body, InSettings, &Body);
+			if (!Body.Body->bStartAsleep)
+			{
+				Body.Id = AddBody(World.GetId(), *Body.Body, InSettings, &Body);
+			}
 		}
 
 		const int32 StepsPerSecond = FMath::Max(InSettings.StepsPerSecond, 1);
@@ -338,11 +383,17 @@ namespace PCGExBox3D
 		for (const FTracked& Result : Tracked)
 		{
 			FBody& Body = *Result.Body;
-			const b3WorldTransform Transform = b3Body_GetTransform(Result.Id);
-			Body.Location = Convert::Position(Transform.p);
-			Body.Rotation = Convert::Rotation(Transform.q);
+			// Converting back and forth loses some precision: what never moved must not change at all.
+			if (Result.bMoved)
+			{
+				const b3WorldTransform Transform = b3Body_GetTransform(Result.Id);
+				Body.Location = Convert::Position(Transform.p);
+				Body.Rotation = Convert::Rotation(Transform.q);
+			}
 			Body.bSettled = !b3Body_IsAwake(Result.Id);
 			Body.SettleTime = Body.bSettled ? Result.SettleTime : -1;
+			Body.EndLinearVelocity = Convert::Vector(b3Body_GetLinearVelocity(Result.Id));
+			Body.EndAngularVelocity = Convert::AngularVelocity(b3Body_GetAngularVelocity(Result.Id));
 			Body.MaxImpactSpeed = Result.MaxImpactSpeed;
 			Body.bTouchedCollider = Result.bTouchedCollider;
 			Body.bTouchedBody = Result.bTouchedBody;

@@ -29,6 +29,11 @@ namespace PCGExBox3D::Convert
 		return b3Vec3{static_cast<float>(V.X * ToMeters), static_cast<float>(-V.Y * ToMeters), static_cast<float>(V.Z * ToMeters)};
 	}
 
+	FORCEINLINE FVector Vector(const b3Vec3& V)
+	{
+		return FVector(V.x * ToCentimeters, -V.y * ToCentimeters, V.z * ToCentimeters);
+	}
+
 	/** In must be normalized. */
 	FORCEINLINE b3Quat Rotation(const FQuat& Q)
 	{
@@ -47,5 +52,11 @@ namespace PCGExBox3D::Convert
 			static_cast<float>(FMath::DegreesToRadians(-V.X)),
 			static_cast<float>(FMath::DegreesToRadians(V.Y)),
 			static_cast<float>(FMath::DegreesToRadians(-V.Z))};
+	}
+
+	/** Radians per second to degrees per second. */
+	FORCEINLINE FVector AngularVelocity(const b3Vec3& V)
+	{
+		return FVector(FMath::RadiansToDegrees<double>(-V.x), FMath::RadiansToDegrees<double>(V.y), FMath::RadiansToDegrees<double>(-V.z));
 	}
 }

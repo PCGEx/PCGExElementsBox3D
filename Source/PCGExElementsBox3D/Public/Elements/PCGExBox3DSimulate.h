@@ -101,6 +101,13 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Body", meta=(PCG_Overridable))
 	FPCGExInputShorthandSelectorVector AngularVelocity = FPCGExInputShorthandSelectorVector(FName("AngularVelocity"), FVector::ZeroVector);
 
+	/**
+	 * Points that already settled in a previous simulation. They stay exactly where they are until a moving point touches them, then
+	 * move again with everything they are in contact with. Inputs without the attribute start awake.
+	 */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Body", meta=(PCG_Overridable))
+	FPCGExInputShorthandSelectorBoolean StartAsleep = FPCGExInputShorthandSelectorBoolean(FName("Settled"), false, false);
+
 	/** Where the collision of the points connected to the Colliders pin comes from. Only for plain points: everything else brings its own collision. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_NotOverridable))
 	EPCGExBox3DCollisionSource ColliderSource = EPCGExBox3DCollisionSource::Bounds;
@@ -147,7 +154,7 @@ public:
 
 	/** Longest simulated time, in seconds. Points still moving at that point stay where they are, even in mid-air. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Simulation", meta=(PCG_Overridable, ClampMin=0, Units="s"))
-	double MaxDuration = 10;
+	double MaxDuration = 30;
 
 	/** Stop as soon as every point is at rest. Turn off to always simulate the whole duration. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Simulation", meta=(PCG_Overridable))
@@ -195,7 +202,7 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs", meta=(PCG_NotOverridable, InlineEditConditionToggle))
 	bool bWriteSettleTime = false;
 
-	/** Name of the 'double' attribute to write the time at which the point came to rest to, in seconds. -1 if it never did. */
+	/** Name of the 'double' attribute to write the time at which the point came to rest to, in seconds. 0 if it started asleep and never woke up, -1 if it never came to rest. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs", meta=(DisplayName="Settle Time", PCG_Overridable, EditCondition="bWriteSettleTime"))
 	FName SettleTimeAttributeName = FName("SettleTime");
 
@@ -262,6 +269,22 @@ public:
 	/** Name of the 'double' attribute to write the speed of the hardest impact to, in cm/s. Below 10 cm/s is written as 0. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs", meta=(DisplayName="Impact Speed", PCG_Overridable, EditCondition="bWriteImpactSpeed"))
 	FName ImpactSpeedAttributeName = FName("ImpactSpeed");
+
+	/** Write the speed each point still had. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs", meta=(PCG_NotOverridable, InlineEditConditionToggle))
+	bool bWriteLinearVelocity = false;
+
+	/** Name of the 'FVector' attribute to write the speed at the end of the simulation to, in cm/s along world axes. Zero at rest. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs", meta=(DisplayName="Linear Velocity", PCG_Overridable, EditCondition="bWriteLinearVelocity"))
+	FName LinearVelocityAttributeName = FName("LinearVelocity");
+
+	/** Write the spin each point still had. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs", meta=(PCG_NotOverridable, InlineEditConditionToggle))
+	bool bWriteAngularVelocity = false;
+
+	/** Name of the 'FVector' attribute to write the spin at the end of the simulation to, in degrees per second around world axes. Zero at rest. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs", meta=(DisplayName="Angular Velocity", PCG_Overridable, EditCondition="bWriteAngularVelocity"))
+	FName AngularVelocityAttributeName = FName("AngularVelocity");
 };
 
 struct FPCGExBox3DSimulateContext final : FPCGExPointsProcessorContext
@@ -316,6 +339,9 @@ namespace PCGExBox3DSimulate
 		TSharedPtr<PCGExDetails::TSettingValue<FVector>> LinearVelocity;
 		TSharedPtr<PCGExDetails::TSettingValue<FVector>> AngularVelocity;
 
+		/** Null when this input does not have the attribute. */
+		TSharedPtr<PCGExDetails::TSettingValue<bool>> StartAsleep;
+
 		TSharedPtr<PCGExData::TBuffer<bool>> SettledWriter;
 		TSharedPtr<PCGExData::TBuffer<double>> SettleTimeWriter;
 		TSharedPtr<PCGExData::TBuffer<double>> DistanceWriter;
@@ -326,6 +352,8 @@ namespace PCGExBox3DSimulate
 		TSharedPtr<PCGExData::TBuffer<bool>> TouchedColliderWriter;
 		TSharedPtr<PCGExData::TBuffer<bool>> TouchedPointWriter;
 		TSharedPtr<PCGExData::TBuffer<double>> ImpactSpeedWriter;
+		TSharedPtr<PCGExData::TBuffer<FVector>> LinearVelocityWriter;
+		TSharedPtr<PCGExData::TBuffer<FVector>> AngularVelocityWriter;
 
 		std::atomic<int32> NumInvalid{0};
 
@@ -342,6 +370,8 @@ namespace PCGExBox3DSimulate
 		virtual void ProcessPoints(const PCGExMT::FScope& Scope) override;
 		virtual void OnPointsProcessingComplete() override;
 		virtual void Write() override;
+
+		bool KnowsWhatSleeps() const { return StartAsleep.IsValid(); }
 
 		/** Gives each body the collision of its mesh, or the fallback. Once the mesh library is built. */
 		void ResolveMeshes();

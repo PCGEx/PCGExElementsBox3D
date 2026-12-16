@@ -24,7 +24,9 @@ MACRO(RestsOnCollider, bool) \
 MACRO(RestsOnPoint, bool) \
 MACRO(TouchedCollider, bool) \
 MACRO(TouchedPoint, bool) \
-MACRO(ImpactSpeed, double)
+MACRO(ImpactSpeed, double) \
+MACRO(LinearVelocity, FVector) \
+MACRO(AngularVelocity, FVector)
 
 #pragma region UPCGExBox3DSimulateSettings
 
@@ -252,6 +254,13 @@ namespace PCGExBox3DSimulate
 		}
 #undef PCGEX_BOX3D_INIT_VALUE
 
+		// New points next to settled ones have no reason to carry the attribute, so not having it is not an error.
+		StartAsleep = Settings->StartAsleep.GetValueSetting(/*bQuiet=*/true);
+		if (!StartAsleep->Init(PointDataFacade))
+		{
+			StartAsleep.Reset();
+		}
+
 #define PCGEX_BOX3D_INIT_WRITER(_NAME, _TYPE) \
 		if (Settings->bWrite##_NAME) { _NAME##Writer = PointDataFacade->GetWritable<_TYPE>(Settings->_NAME##AttributeName, _TYPE{}, true, PCGExData::EBufferInit::New); }
 		PCGEX_FOREACH_FIELD_BOX3D_SIMULATE(PCGEX_BOX3D_INIT_WRITER)
@@ -293,6 +302,7 @@ namespace PCGExBox3DSimulate
 			Body.GravityScale = GravityScale->Read(Index);
 			Body.LinearVelocity = LinearVelocity->Read(Index);
 			Body.AngularVelocity = AngularVelocity->Read(Index);
+			Body.bStartAsleep = StartAsleep && StartAsleep->Read(Index);
 			if (RollingResistance)
 			{
 				Body.RollingResistance = RollingResistance->Read(Index);
@@ -378,6 +388,8 @@ namespace PCGExBox3DSimulate
 			PCGEX_BOX3D_WRITE(TouchedCollider, Body.bTouchedCollider)
 			PCGEX_BOX3D_WRITE(TouchedPoint, Body.bTouchedBody)
 			PCGEX_BOX3D_WRITE(ImpactSpeed, Body.MaxImpactSpeed)
+			PCGEX_BOX3D_WRITE(LinearVelocity, Body.EndLinearVelocity)
+			PCGEX_BOX3D_WRITE(AngularVelocity, Body.EndAngularVelocity)
 
 			if (bPrune)
 			{
@@ -448,9 +460,18 @@ namespace PCGExBox3DSimulate
 		}
 
 		NumBodies = 0;
+		bool bAnyKnowsWhatSleeps = false;
 		for (const int32 ProcessorIndex : ValidProcessors)
 		{
-			NumBodies += GetProcessorRef<FProcessor>(ProcessorIndex)->Bodies.Num();
+			const TSharedRef<FProcessor> Processor = GetProcessorRef<FProcessor>(ProcessorIndex);
+			NumBodies += Processor->Bodies.Num();
+			bAnyKnowsWhatSleeps |= Processor->KnowsWhatSleeps();
+		}
+
+		// One input without the attribute is fine, none with it is a mistake.
+		if (!bAnyKnowsWhatSleeps)
+		{
+			PCGEX_LOG_INVALID_INPUT(ExecutionContext, FTEXT("Start Asleep reads an attribute that no input has, so every point starts awake."));
 		}
 
 		PCGEX_ASYNC_GROUP_CHKD_VOID(TaskManager, SimulateTasks)

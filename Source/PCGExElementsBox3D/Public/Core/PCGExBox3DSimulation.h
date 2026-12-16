@@ -57,6 +57,12 @@ namespace PCGExBox3D
 		/** Degrees per second, around each world axis. */
 		FVector AngularVelocity = FVector::ZeroVector;
 
+		/**
+		 * The body was already at rest: it stays exactly where it is, whatever holds it up, until a moving body touches it. It then
+		 * wakes up with everything it is in contact with. Its velocities are ignored.
+		 */
+		bool bStartAsleep = false;
+
 		/** kg/m3. */
 		double Density = 1000;
 
@@ -70,8 +76,12 @@ namespace PCGExBox3D
 		/** At rest when the simulation ended. */
 		bool bSettled = false;
 
-		/** Seconds before the body came to rest for good, -1 if it did not. */
+		/** Seconds before the body came to rest for good, 0 if it never woke up, -1 if it did not come to rest. */
 		double SettleTime = -1;
+
+		/** When the simulation ended. Same units as the starting ones, and zero at rest. */
+		FVector EndLinearVelocity = FVector::ZeroVector;
+		FVector EndAngularVelocity = FVector::ZeroVector;
 
 		/** Held up by a collider, or by another body, when the simulation ended. Without gravity, any contact counts. */
 		bool bRestsOnCollider = false;
@@ -118,7 +128,7 @@ namespace PCGExBox3D
 		int32 SubSteps = 4;
 
 		/** Seconds. */
-		double MaxDuration = 10;
+		double MaxDuration = 30;
 
 		bool bStopWhenSettled = true;
 
