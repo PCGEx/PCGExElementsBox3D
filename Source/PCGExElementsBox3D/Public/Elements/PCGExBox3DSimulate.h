@@ -65,8 +65,8 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable))
 	EPCGExBox3DShape Shape = EPCGExBox3DShape::Box;
 
-	/** What to do with points and point colliders that have no mesh, or a mesh without collision. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, EditCondition="CollisionSource != EPCGExBox3DCollisionSource::Bounds || ColliderSource != EPCGExBox3DCollisionSource::Bounds", EditConditionHides))
+	/** What to do with points that should use a mesh but have none, or one without collision. Also for points, and points of PCG collision data, on the Colliders pin. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable))
 	EPCGExBox3DFallback Fallback = EPCGExBox3DFallback::Bounds;
 
 	/** Which points can collide with each other. */
@@ -101,7 +101,7 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Body", meta=(PCG_Overridable))
 	FPCGExInputShorthandSelectorVector AngularVelocity = FPCGExInputShorthandSelectorVector(FName("AngularVelocity"), FVector::ZeroVector);
 
-	/** Where the collision of the points connected to the Colliders pin comes from. Surfaces and primitives do not use this. */
+	/** Where the collision of the points connected to the Colliders pin comes from. Only for plain points: everything else brings its own collision. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_NotOverridable))
 	EPCGExBox3DCollisionSource ColliderSource = EPCGExBox3DCollisionSource::Bounds;
 

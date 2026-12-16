@@ -51,6 +51,8 @@ public class PCGExElementsBox3D : ModuleRules
 			new string[]
 			{
 				"Chaos", // triangle meshes of complex collision
+				"GeometryCore", // FDynamicMesh3
+				"GeometryFramework", // UDynamicMesh
 				"PhysicsCore", // UBodySetupCore
 			}
 		);

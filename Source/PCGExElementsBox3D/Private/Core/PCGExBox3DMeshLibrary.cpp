@@ -121,7 +121,7 @@ namespace PCGExBox3D
 			const UStaticMesh* StaticMesh = Cast<UStaticMesh>(InContext->ResolveObject_AnyThread(Mesh.Path));
 
 			TUniquePtr<FGeometrySource> Source = MakeUnique<FGeometrySource>();
-			if (StaticMesh && Source->Capture(StaticMesh->GetBodySetup(), Mesh.bMoving))
+			if (StaticMesh && Source->Capture(StaticMesh->GetBodySetup(), Mesh.bMoving ? ECollisionPreference::Moving : ECollisionPreference::Simple))
 			{
 				Mesh.Source = MoveTemp(Source);
 			}

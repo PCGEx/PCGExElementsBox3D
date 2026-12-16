@@ -7,18 +7,24 @@
 #include "PCGExCoreMacros.h"
 #include "PCGModule.h"
 #include "PCGPoint.h"
+#include "UDynamicMesh.h"
 #include "Async/ParallelFor.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Core/PCGExBox3DGeometry.h"
 #include "Core/PCGExContext.h"
 #include "Data/PCGBasePointData.h"
+#include "Data/PCGCollisionShapeData.h"
+#include "Data/PCGCollisionWrapperData.h"
+#include "Data/PCGDynamicMeshData.h"
 #include "Data/PCGExPointIO.h"
 #include "Data/PCGLandscapeData.h"
 #include "Data/PCGPrimitiveData.h"
 #include "Elements/PCGProjectionParams.h"
 #include "Data/PCGSurfaceData.h"
 #include "Data/PCGWorldData.h"
+#include "DynamicMesh/DynamicMesh3.h"
+#include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/BodySetup.h"
 
 namespace PCGExBox3D
@@ -122,6 +128,95 @@ namespace PCGExBox3D
 			OutTransform = FTransform(Frame.GetRotation(), Frame.TransformPosition(Origin));
 			return FGeometry::Make(Grid);
 		}
+
+		ECollisionPreference GetPreference(const EPCGCollisionQueryFlag InFlag)
+		{
+			switch (InFlag)
+			{
+			case EPCGCollisionQueryFlag::Complex:
+			case EPCGCollisionQueryFlag::ComplexFirst:
+				return ECollisionPreference::Complex;
+			default:
+				ensureMsgf(false, TEXT("Unknown PCG collision flag, using simple collision."));
+				[[fallthrough]];
+			case EPCGCollisionQueryFlag::Simple:
+			case EPCGCollisionQueryFlag::SimpleFirst:
+				return ECollisionPreference::Simple;
+			}
+		}
+
+		/** Already scaled. False for a kind of shape that has no volume. */
+		bool MakeShape(const UPCGCollisionShapeData* InData, FBoundsShape& OutShape)
+		{
+			const FCollisionShape& Shape = InData->GetCollisionShape();
+			if (Shape.IsBox())
+			{
+				OutShape.Shape = EPCGExBox3DShape::Box;
+				OutShape.HalfSize = Shape.GetBox();
+			}
+			else if (Shape.IsSphere())
+			{
+				OutShape.Shape = EPCGExBox3DShape::Sphere;
+				OutShape.HalfSize = FVector(Shape.GetSphereRadius());
+			}
+			else if (Shape.IsCapsule())
+			{
+				const double Radius = Shape.GetCapsuleRadius();
+				OutShape.Shape = EPCGExBox3DShape::Capsule;
+				OutShape.HalfSize = FVector(Radius, Radius, FMath::Max<double>(Shape.GetCapsuleHalfHeight(), Radius));
+			}
+			else
+			{
+				return false;
+			}
+
+			OutShape.Location = InData->GetTransform().GetLocation();
+			OutShape.Rotation = InData->GetTransform().GetRotation();
+			return true;
+		}
+
+		TSharedPtr<const FGeometry> BakeDynamicMesh(const UPCGDynamicMeshData* InData, FTransform& OutTransform)
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::BakeDynamicMesh);
+
+			FGeometrySource Source;
+			FGeometrySource::FTriangles& Triangles = Source.Triangles.AddDefaulted_GetRef();
+
+			InData->GetDynamicMesh()->ProcessMesh([&](const UE::Geometry::FDynamicMesh3& Mesh)
+			{
+				// Vertices are in world space, and Box3D stores them as floats: keep them close to the origin.
+				const FVector Center = Mesh.GetBounds().Center();
+				OutTransform = FTransform(Center);
+
+				// Ids can have holes.
+				TArray<int32> Remap;
+				Remap.Init(INDEX_NONE, Mesh.MaxVertexID());
+				Triangles.Vertices.Reserve(Mesh.VertexCount());
+				for (const int32 VertexId : Mesh.VertexIndicesItr())
+				{
+					const FVector Vertex = Mesh.GetVertex(VertexId) - Center;
+					if (!Vertex.ContainsNaN())
+					{
+						Remap[VertexId] = Triangles.Vertices.Add(Vertex);
+					}
+				}
+
+				Triangles.Indices.Reserve(Mesh.TriangleCount() * 3);
+				for (const int32 TriangleId : Mesh.TriangleIndicesItr())
+				{
+					const UE::Geometry::FIndex3i Triangle = Mesh.GetTriangle(TriangleId);
+					const int32 A = Remap[Triangle.A];
+					const int32 B = Remap[Triangle.B];
+					const int32 C = Remap[Triangle.C];
+					if (A != INDEX_NONE && B != INDEX_NONE && C != INDEX_NONE)
+					{
+						Triangles.Indices.Append({A, B, C});
+					}
+				}
+			});
+
+			return FGeometry::Make(Source);
+		}
 	}
 
 	FColliderSources::FColliderSources() = default;
@@ -131,7 +226,7 @@ namespace PCGExBox3D
 	{
 		for (const FPCGTaggedData& Input : InContext->InputData.TaggedData)
 		{
-			if (Input.Pin == InPin && Cast<UPCGPrimitiveData>(Input.Data))
+			if (Input.Pin == InPin && (Cast<UPCGPrimitiveData>(Input.Data) || Cast<UPCGCollisionWrapperData>(Input.Data)))
 			{
 				return true;
 			}
@@ -145,7 +240,7 @@ namespace PCGExBox3D
 
 		int32 NumUnsupported = 0;
 		int32 NumWithoutCollision = 0;
-		TMap<const UObject*, int32> Captured;
+		TMap<FAssetKey, int32> Captured;
 
 		for (const FPCGTaggedData& Input : InContext->InputData.GetInputsByPin(InPin))
 		{
@@ -161,6 +256,25 @@ namespace PCGExBox3D
 			{
 				NumWithoutCollision += !GatherPrimitive(PrimitiveData, Captured);
 			}
+			else if (const UPCGCollisionWrapperData* CollisionData = Cast<UPCGCollisionWrapperData>(Input.Data))
+			{
+				GatherCollision(CollisionData, Captured);
+			}
+			else if (const UPCGCollisionShapeData* ShapeData = Cast<UPCGCollisionShapeData>(Input.Data))
+			{
+				FBoundsShape Shape;
+				if (ColliderSources::MakeShape(ShapeData, Shape))
+				{
+					Shapes.Add(Shape);
+				}
+			}
+			else if (const UPCGDynamicMeshData* DynamicMeshData = Cast<UPCGDynamicMeshData>(Input.Data))
+			{
+				if (DynamicMeshData->GetDynamicMesh())
+				{
+					DynamicMeshes.Add(DynamicMeshData);
+				}
+			}
 			else if (Input.Data)
 			{
 				NumUnsupported++;
@@ -170,7 +284,7 @@ namespace PCGExBox3D
 		if (NumUnsupported)
 		{
 			PCGEX_LOG_INVALID_INPUT(InContext, FText::Format(
-				FTEXT("{0} data on the Colliders pin cannot be used as a collider. Use points, surfaces or primitives."), FText::AsNumber(NumUnsupported)));
+				FTEXT("{0} data on the Colliders pin cannot be used as a collider. Use points, surfaces, primitives, collision data or dynamic meshes."), FText::AsNumber(NumUnsupported)));
 		}
 		if (NumWithoutCollision)
 		{
@@ -179,7 +293,27 @@ namespace PCGExBox3D
 		}
 	}
 
-	bool FColliderSources::GatherPrimitive(const UPCGPrimitiveData* InData, TMap<const UObject*, int32>& InOutCaptured)
+	int32 FColliderSources::CaptureAsset(const UBodySetup* InBodySetup, const ECollisionPreference InPreference, TMap<FAssetKey, int32>& InOutCaptured)
+	{
+		check(IsInGameThread());
+
+		const FAssetKey Key(InBodySetup, InPreference);
+		if (const int32* Existing = InOutCaptured.Find(Key))
+		{
+			return *Existing;
+		}
+
+		int32 Index = INDEX_NONE;
+		TUniquePtr<FGeometrySource> Source = MakeUnique<FGeometrySource>();
+		if (Source->Capture(InBodySetup, InPreference))
+		{
+			Index = Assets.Num();
+			Assets.AddDefaulted_GetRef().Source = MoveTemp(Source);
+		}
+		return InOutCaptured.Add(Key, Index);
+	}
+
+	bool FColliderSources::GatherPrimitive(const UPCGPrimitiveData* InData, TMap<FAssetKey, int32>& InOutCaptured)
 	{
 		check(IsInGameThread());
 
@@ -190,29 +324,13 @@ namespace PCGExBox3D
 			return false;
 		}
 
-		// Components using the same mesh share their geometry.
-		int32 Index = INDEX_NONE;
-		if (const int32* Existing = InOutCaptured.Find(BodySetup))
-		{
-			Index = *Existing;
-		}
-		else
-		{
-			TUniquePtr<FGeometrySource> Source = MakeUnique<FGeometrySource>();
-			if (Source->Capture(BodySetup))
-			{
-				Index = Primitives.Num();
-				Primitives.AddDefaulted_GetRef().Source = MoveTemp(Source);
-			}
-			InOutCaptured.Add(BodySetup, Index);
-		}
-
+		const int32 Index = CaptureAsset(BodySetup, ECollisionPreference::Simple, InOutCaptured);
 		if (Index == INDEX_NONE)
 		{
 			return false;
 		}
 
-		TArray<FTransform>& Transforms = Primitives[Index].Transforms;
+		TArray<FTransform>& Transforms = Assets[Index].Transforms;
 		if (const UInstancedStaticMeshComponent* Instances = Cast<UInstancedStaticMeshComponent>(Component))
 		{
 			const int32 NumInstances = Instances->GetInstanceCount();
@@ -234,11 +352,41 @@ namespace PCGExBox3D
 		return true;
 	}
 
+	void FColliderSources::GatherCollision(const UPCGCollisionWrapperData* InData, TMap<FAssetKey, int32>& InOutCaptured)
+	{
+		const UPCGBasePointData* PointData = InData->GetPointData();
+		if (!PointData)
+		{
+			return;
+		}
+
+		const FPCGCollisionWrapper& Wrapper = InData->GetCollisionWrapper();
+		const ECollisionPreference Preference = ColliderSources::GetPreference(InData->GetCollisionFlag());
+
+		FPoints& PointCollider = Points.AddDefaulted_GetRef();
+		PointCollider.Data = PointData;
+		PointCollider.bUsesAssets = true;
+		PointCollider.Meshes.Init(INDEX_NONE, PointData->GetNumPoints());
+		for (int32 i = 0; i < PointCollider.Meshes.Num(); i++)
+		{
+			const FBodyInstance* Body = Wrapper.GetBodyInstance(i);
+			if (const UBodySetup* BodySetup = Body ? Body->GetBodySetup() : nullptr)
+			{
+				PointCollider.Meshes[i] = CaptureAsset(BodySetup, Preference, InOutCaptured);
+			}
+		}
+	}
+
 	void FColliderSources::ReadMeshes(
 		FPCGExContext* InContext, const FMeshSelection& InSelection, PCGExCollections::FPickUnpacker* InUnpacker, FMeshLibrary& InOutLibrary)
 	{
 		for (FPoints& PointCollider : Points)
 		{
+			if (PointCollider.bUsesAssets)
+			{
+				continue;
+			}
+
 			if (const TSharedPtr<PCGExData::FPointIO> IO = PCGExData::NewPointIO(InContext, PointCollider.Data))
 			{
 				PointCollider.Meshes = InOutLibrary.ReadPoints(InContext, IO.ToSharedRef(), InSelection, InUnpacker, /*bInMoving=*/false);
@@ -309,6 +457,16 @@ namespace PCGExBox3D
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FColliderSources::Bake);
 
+		TArray<TSharedPtr<const FGeometry>> AssetGeometries;
+		AssetGeometries.SetNum(Assets.Num());
+		ParallelFor(Assets.Num(), [&](const int32 i)
+		{
+			if (!InContext->IsWorkCancelled())
+			{
+				AssetGeometries[i] = FGeometry::Make(*Assets[i].Source);
+			}
+		}, EParallelForFlags::Unbalanced);
+
 		for (const FPoints& PointCollider : Points)
 		{
 			const UPCGBasePointData* PointData = PointCollider.Data;
@@ -321,7 +479,20 @@ namespace PCGExBox3D
 			{
 				if (!PointCollider.Meshes.IsEmpty())
 				{
-					if (const TSharedPtr<const FGeometry> Geometry = InLibrary.Get(PointCollider.Meshes[i], Transforms[i].GetScale3D()))
+					const int32 Mesh = PointCollider.Meshes[i];
+					const FVector Scale = Transforms[i].GetScale3D();
+
+					TSharedPtr<const FGeometry> Geometry;
+					if (!PointCollider.bUsesAssets)
+					{
+						Geometry = InLibrary.Get(Mesh, Scale);
+					}
+					else if (Mesh != INDEX_NONE && FGeometry::HasVolume(Scale))
+					{
+						Geometry = AssetGeometries[Mesh];
+					}
+
+					if (Geometry)
 					{
 						OutColliders.Placements.Add({Geometry, Transforms[i]});
 						continue;
@@ -338,19 +509,30 @@ namespace PCGExBox3D
 			}
 		}
 
-		for (const FPrimitive& Primitive : Primitives)
+		for (int32 i = 0; i < Assets.Num(); i++)
+		{
+			if (AssetGeometries[i])
+			{
+				for (const FTransform& Transform : Assets[i].Transforms)
+				{
+					OutColliders.Placements.Add({AssetGeometries[i], Transform});
+				}
+			}
+		}
+
+		OutColliders.Shapes.Append(Shapes);
+
+		for (const UPCGDynamicMeshData* DynamicMesh : DynamicMeshes)
 		{
 			if (InContext->IsWorkCancelled())
 			{
 				return;
 			}
 
-			if (const TSharedPtr<const FGeometry> Geometry = FGeometry::Make(*Primitive.Source))
+			FTransform Transform;
+			if (const TSharedPtr<const FGeometry> Geometry = ColliderSources::BakeDynamicMesh(DynamicMesh, Transform))
 			{
-				for (const FTransform& Transform : Primitive.Transforms)
-				{
-					OutColliders.Placements.Add({Geometry, Transform});
-				}
+				OutColliders.Placements.Add({Geometry, Transform});
 			}
 		}
 

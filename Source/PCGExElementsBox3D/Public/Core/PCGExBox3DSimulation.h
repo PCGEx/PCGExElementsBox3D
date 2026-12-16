@@ -42,7 +42,7 @@ namespace PCGExBox3D
 	/** A body that moves. */
 	struct FBody : FBoundsShape
 	{
-		/** Replaces the bounds when set. Must come from FGeometrySource::Capture with bInMoving. */
+		/** Replaces the bounds when set. Must come from FGeometrySource::Capture with ECollisionPreference::Moving. */
 		TSharedPtr<const FGeometry> Geometry;
 
 		/** Applied to Geometry only. */

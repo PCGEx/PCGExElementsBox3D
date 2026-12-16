@@ -28,7 +28,7 @@ namespace PCGExBox3D
 
 #pragma region FGeometrySource
 
-	bool FGeometrySource::Capture(const UBodySetup* InBodySetup, const bool bInMoving)
+	bool FGeometrySource::Capture(const UBodySetup* InBodySetup, const ECollisionPreference InPreference)
 	{
 		if (!InBodySetup)
 		{
@@ -38,9 +38,11 @@ namespace PCGExBox3D
 		Meshes = InBodySetup->TriMeshGeometries;
 		Meshes.RemoveAll([](const Chaos::FTriangleMeshImplicitObjectPtr& Mesh) { return !Mesh; });
 
-		bWrapMeshes = bInMoving;
+		bWrapMeshes = InPreference == ECollisionPreference::Moving;
 
-		if (!bInMoving && InBodySetup->GetCollisionTraceFlag() == CTF_UseComplexAsSimple && !Meshes.IsEmpty())
+		const bool bPreferMeshes = InPreference == ECollisionPreference::Complex
+			|| (InPreference == ECollisionPreference::Simple && InBodySetup->GetCollisionTraceFlag() == CTF_UseComplexAsSimple);
+		if (bPreferMeshes && !Meshes.IsEmpty())
 		{
 			return true;
 		}
@@ -113,6 +115,37 @@ namespace PCGExBox3D
 		// Box3D refuses hulls past 254 half edges. With only triangles for faces, that is 44 vertices.
 		constexpr int32 MaxHullVertices = 44;
 
+		b3MeshData* MakeMesh(TArray<b3Vec3>& Vertices, TArray<int32>& Indices)
+		{
+			if (Indices.IsEmpty())
+			{
+				return nullptr;
+			}
+
+			b3MeshDef Def = {};
+			Def.vertices = Vertices.GetData();
+			Def.vertexCount = Vertices.Num();
+			Def.indices = Indices.GetData();
+			Def.triangleCount = Indices.Num() / 3;
+			// Without adjacency, bodies catch on the edges between triangles.
+			Def.identifyEdges = true;
+			return b3CreateMesh(&Def, nullptr, 0);
+		}
+
+		b3MeshData* MakeMesh(const FGeometrySource::FTriangles& InTriangles)
+		{
+			TArray<b3Vec3> Vertices;
+			Vertices.Reserve(InTriangles.Vertices.Num());
+			for (const FVector& Vertex : InTriangles.Vertices)
+			{
+				Vertices.Add(Convert::Vector(Vertex));
+			}
+
+			// Facing the opposite way from Chaos triangles, these need no flip: mirroring Y already turns them over.
+			TArray<int32> Indices = InTriangles.Indices;
+			return MakeMesh(Vertices, Indices);
+		}
+
 		b3MeshData* MakeMesh(const Chaos::FTriangleMeshImplicitObject& InMesh)
 		{
 			const auto& Particles = InMesh.Particles();
@@ -147,14 +180,7 @@ namespace PCGExBox3D
 				AddTriangles(InMesh.Elements().GetSmallIndexBuffer());
 			}
 
-			b3MeshDef Def = {};
-			Def.vertices = Vertices.GetData();
-			Def.vertexCount = Vertices.Num();
-			Def.indices = Indices.GetData();
-			Def.triangleCount = Indices.Num() / 3;
-			// Without adjacency, bodies catch on the edges between triangles.
-			Def.identifyEdges = true;
-			return b3CreateMesh(&Def, nullptr, 0);
+			return MakeMesh(Vertices, Indices);
 		}
 	}
 
@@ -235,6 +261,14 @@ namespace PCGExBox3D
 				{
 					New->Meshes.Add(Mesh);
 				}
+			}
+		}
+
+		for (const FGeometrySource::FTriangles& Source : InSource.Triangles)
+		{
+			if (b3MeshData* Mesh = Geometry::MakeMesh(Source))
+			{
+				New->Meshes.Add(Mesh);
 			}
 		}
 

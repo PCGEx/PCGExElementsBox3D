@@ -12,7 +12,19 @@ namespace PCGExBox3D
 {
 	class FGeometry;
 
-	/** Collision copied out of a UBodySetup, so the geometry can be built on another thread. Unscaled, in centimeters. */
+	/** Which collision of an asset to use. Each falls back to the other kind when the asset only has that one. */
+	enum class ECollisionPreference : uint8
+	{
+		/** Simple, except for an asset that uses its complex collision as simple. */
+		Simple,
+
+		Complex,
+
+		/** For moving bodies. Always simple if there is any: Box3D cannot move triangle meshes, so they are wrapped in a hull. */
+		Moving,
+	};
+
+	/** Collision copied out of its source, so the geometry can be built on another thread. Unscaled, in centimeters. */
 	struct FGeometrySource
 	{
 		struct FSphere
@@ -33,16 +45,22 @@ namespace PCGExBox3D
 		TArray<FCapsule> Capsules;
 		TArray<Chaos::FTriangleMeshImplicitObjectPtr> Meshes;
 
+		/** Triangles that do not come from an asset. They face the same way as in a FDynamicMesh3. */
+		struct FTriangles
+		{
+			TArray<FVector> Vertices;
+
+			/** Three per triangle. */
+			TArray<int32> Indices;
+		};
+
+		TArray<FTriangles> Triangles;
+
 		/** Wrap Meshes in one convex hull instead of using their triangles. */
 		bool bWrapMeshes = false;
 
-		/**
-		 * Takes the simple collision, or the triangle mesh if there is none or if the asset uses its complex collision as
-		 * simple. False if there is neither. Game thread, unless nothing else can touch the asset.
-		 *
-		 * Box3D cannot move triangle meshes: with bInMoving, simple collision always wins, and a mesh that has none is wrapped.
-		 */
-		PCGEXELEMENTSBOX3D_API bool Capture(const UBodySetup* InBodySetup, bool bInMoving = false);
+		/** False if the asset has no collision at all. Game thread, unless nothing else can touch the asset. */
+		PCGEXELEMENTSBOX3D_API bool Capture(const UBodySetup* InBodySetup, ECollisionPreference InPreference = ECollisionPreference::Simple);
 	};
 
 	/** A regular grid of heights. Node (X, Y) is at Heights[Y * Num.X + X]. */

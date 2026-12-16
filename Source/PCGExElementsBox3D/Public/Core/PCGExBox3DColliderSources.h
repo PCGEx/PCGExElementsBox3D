@@ -7,7 +7,10 @@
 #include "Core/PCGExBox3DMeshLibrary.h"
 #include "Core/PCGExBox3DSimulation.h"
 
+class UBodySetup;
 class UPCGBasePointData;
+class UPCGCollisionWrapperData;
+class UPCGDynamicMeshData;
 class UPCGPrimitiveData;
 class UPCGSurfaceData;
 struct FPCGContext;
@@ -16,13 +19,14 @@ struct FPCGExContext;
 namespace PCGExBox3D
 {
 	struct FGeometrySource;
+	enum class ECollisionPreference : uint8;
 
 	struct FColliderBakeSettings
 	{
 		/** Shape of point colliders that do not use a mesh. */
 		EPCGExBox3DShape PointShape = EPCGExBox3DShape::Box;
 
-		/** What becomes of a point collider whose mesh has no collision. */
+		/** What becomes of a point collider that has no mesh, or a mesh without collision. */
 		EPCGExBox3DFallback Fallback = EPCGExBox3DFallback::Bounds;
 
 		/** Distance between two heights read from a surface. */
@@ -61,11 +65,15 @@ namespace PCGExBox3D
 		void Bake(FPCGExContext* InContext, const FColliderBakeSettings& InSettings, const FMeshLibrary& InLibrary, FColliders& OutColliders) const;
 
 	private:
-		struct FPrimitive
+		/** The collision of an asset, and the primitives that use it. */
+		struct FAsset
 		{
 			TUniquePtr<FGeometrySource> Source;
 			TArray<FTransform> Transforms;
 		};
+
+		/** An asset can be captured once per preference. */
+		using FAssetKey = TPair<const UBodySetup*, ECollisionPreference>;
 
 		struct FPoints
 		{
@@ -73,6 +81,9 @@ namespace PCGExBox3D
 
 			/** In the mesh library, per point. Empty when points use their bounds. */
 			TArray<int32> Meshes;
+
+			/** Meshes indexes Assets instead: the points come with their own collision. */
+			bool bUsesAssets = false;
 		};
 
 		struct FSurface
@@ -83,10 +94,16 @@ namespace PCGExBox3D
 			FBox Area = FBox(ForceInit);
 		};
 
-		bool GatherPrimitive(const UPCGPrimitiveData* InData, TMap<const UObject*, int32>& InOutCaptured);
+		/** INDEX_NONE if the asset has no collision. Game thread. */
+		int32 CaptureAsset(const UBodySetup* InBodySetup, ECollisionPreference InPreference, TMap<FAssetKey, int32>& InOutCaptured);
+
+		bool GatherPrimitive(const UPCGPrimitiveData* InData, TMap<FAssetKey, int32>& InOutCaptured);
+		void GatherCollision(const UPCGCollisionWrapperData* InData, TMap<FAssetKey, int32>& InOutCaptured);
 
 		TArray<FPoints> Points;
 		TArray<FSurface> Surfaces;
-		TArray<FPrimitive> Primitives;
+		TArray<FAsset> Assets;
+		TArray<FBoundsShape> Shapes;
+		TArray<const UPCGDynamicMeshData*> DynamicMeshes;
 	};
 }

@@ -35,7 +35,7 @@ TArray<FPCGPinProperties> UPCGExBox3DSimulateSettings::InputPinProperties() cons
 	{
 		PCGEX_PIN_PARAMS(PCGExCollections::Labels::SourceCollectionMapLabel, "Collection map information from, or merged from, Staging nodes. Covers both the points and the collider points.", Required)
 	}
-	PCGEX_PIN_SPATIALS(PCGExBox3DSimulate::Labels::SourceCollidersLabel, "What the points collide with. It never moves. Points use their bounds or their mesh, surfaces are seen from above, primitives use their collision.", Normal)
+	PCGEX_PIN_SPATIALS(PCGExBox3DSimulate::Labels::SourceCollidersLabel, "What the points collide with. It never moves. Points use their bounds or their mesh. Primitives and collision data use their own collision. Surfaces are seen from above. Dynamic meshes are taken in world space, and only stop what hits their front.", Normal)
 	return PinProperties;
 }
 
@@ -71,7 +71,7 @@ bool FPCGExBox3DSimulateElement::CanExecuteOnlyOnMainThread(FPCGContext* Context
 		return false;
 	}
 
-	// The preparation reads the collision of meshes, and the components behind primitives.
+	// The preparation reads the collision of meshes, and what is behind primitives and collision data.
 	const UPCGExBox3DSimulateSettings* Settings = Context->GetInputSettings<UPCGExBox3DSimulateSettings>();
 	return Settings->CollisionSource != EPCGExBox3DCollisionSource::Bounds
 		|| Settings->ColliderSource != EPCGExBox3DCollisionSource::Bounds
