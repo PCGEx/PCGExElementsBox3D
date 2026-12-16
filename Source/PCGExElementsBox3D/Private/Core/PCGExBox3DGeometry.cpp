@@ -30,6 +30,35 @@ namespace PCGExBox3D
 
 #pragma region FGeometrySource
 
+	namespace GeometrySource
+	{
+		/** Whether all points are on one plane: Box3D cannot make a hull out of them. */
+		bool IsFlat(const TArray<FVector>& InPoints)
+		{
+			FVector Axis = FVector::ZeroVector;
+			for (const FVector& Point : InPoints)
+			{
+				const FVector Offset = Point - InPoints[0];
+				Axis = Offset.SizeSquared() > Axis.SizeSquared() ? Offset : Axis;
+			}
+
+			FVector Normal = FVector::ZeroVector;
+			for (const FVector& Point : InPoints)
+			{
+				const FVector Cross = FVector::CrossProduct(Axis, Point - InPoints[0]);
+				Normal = Cross.SizeSquared() > Normal.SizeSquared() ? Cross : Normal;
+			}
+			Normal = Normal.GetSafeNormal();
+
+			double Thickness = 0;
+			for (const FVector& Point : InPoints)
+			{
+				Thickness = FMath::Max(Thickness, FMath::Abs(FVector::DotProduct(Normal, Point - InPoints[0])));
+			}
+			return Thickness <= Axis.Size() * UE_KINDA_SMALL_NUMBER * 0.1;
+		}
+	}
+
 	bool FGeometrySource::Capture(const UBodySetup* InBodySetup, const ECollisionPreference InPreference)
 	{
 		if (!InBodySetup)
@@ -51,24 +80,34 @@ namespace PCGExBox3D
 
 		const FKAggregateGeom& Geometry = InBodySetup->AggGeom;
 
+		// A flat hull cannot hold anything. Without it, a flat mesh like the engine's plane uses its triangles.
+		auto AddHull = [this](TArray<FVector>&& InPoints)
+		{
+			if (!GeometrySource::IsFlat(InPoints))
+			{
+				Hulls.Add(MoveTemp(InPoints));
+			}
+		};
+
 		for (const FKConvexElem& Convex : Geometry.ConvexElems)
 		{
 			if (Convex.VertexData.Num() >= 4)
 			{
 				const FTransform Transform = Convex.GetTransform();
-				TArray<FVector>& Points = Hulls.AddDefaulted_GetRef();
+				TArray<FVector> Points;
 				Points.Reserve(Convex.VertexData.Num());
 				for (const FVector& Vertex : Convex.VertexData)
 				{
 					Points.Add(Transform.TransformPosition(Vertex));
 				}
+				AddHull(MoveTemp(Points));
 			}
 		}
 
 		for (const FKBoxElem& Box : Geometry.BoxElems)
 		{
 			const FTransform Transform = Box.GetTransform();
-			TArray<FVector>& Points = Hulls.AddDefaulted_GetRef();
+			TArray<FVector> Points;
 			Points.Reserve(8);
 			for (int32 Corner = 0; Corner < 8; Corner++)
 			{
@@ -77,6 +116,7 @@ namespace PCGExBox3D
 					(Corner & 2 ? 0.5 : -0.5) * Box.Y,
 					(Corner & 4 ? 0.5 : -0.5) * Box.Z)));
 			}
+			AddHull(MoveTemp(Points));
 		}
 
 		for (const FKSphereElem& Sphere : Geometry.SphereElems)

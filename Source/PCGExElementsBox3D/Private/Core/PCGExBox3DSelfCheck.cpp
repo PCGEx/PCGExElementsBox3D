@@ -4,6 +4,8 @@
 #include "Core/PCGExBox3DSelfCheck.h"
 
 #include "PCGExBox3DWorld.h"
+#include "PCGExLog.h"
+#include "HAL/IConsoleManager.h"
 
 #if !UE_BUILD_SHIPPING
 namespace PCGExBox3D
@@ -61,3 +63,32 @@ namespace PCGExBox3D
 		return b3GetWorldCount();
 	}
 }
+
+#if !UE_BUILD_SHIPPING
+namespace PCGExBox3DSelfCheck
+{
+	void RunAndLog()
+	{
+		const PCGExBox3D::FSelfCheckResult Expected = PCGExBox3D::GetExpectedSelfCheck();
+		for (const int32 NumWorkers : {1, 4, 8, 16})
+		{
+			const PCGExBox3D::FSelfCheckResult Result = PCGExBox3D::RunSelfCheck(NumWorkers);
+			if (Result == Expected)
+			{
+				UE_LOG(LogPCGEx, Display, TEXT("Box3D self check on %d thread(s): OK (step %d, hash 0x%08X)."), NumWorkers, Result.SleepStep, Result.Hash);
+			}
+			else
+			{
+				UE_LOG(
+					LogPCGEx, Error, TEXT("Box3D self check on %d thread(s): FAILED (step %d, hash 0x%08X, expected step %d, hash 0x%08X). Simulations give different results here than elsewhere."),
+					NumWorkers, Result.SleepStep, Result.Hash, Expected.SleepStep, Expected.Hash);
+			}
+		}
+	}
+
+	FAutoConsoleCommand SelfCheckCommand(
+		TEXT("PCGEx.Box3D.SelfCheck"),
+		TEXT("Checks that Box3D simulates on this machine and in this build exactly like everywhere else."),
+		FConsoleCommandDelegate::CreateStatic(&RunAndLog));
+}
+#endif
