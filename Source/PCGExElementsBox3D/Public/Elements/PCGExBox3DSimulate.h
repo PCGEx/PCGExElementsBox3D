@@ -39,6 +39,7 @@ protected:
 
 	virtual FPCGElementPtr CreateElement() const override;
 	virtual TArray<FPCGPinProperties> InputPinProperties() const override;
+	virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
 	//~End UPCGSettings
 
 public:
@@ -81,6 +82,13 @@ public:
 	/** What to write on the points. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))
 	FPCGExBox3DOutputDetails Outputs;
+
+	/** Also output the path each point followed, one data per point. The points end up in the same place either way. Pruned points have no path. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_NotOverridable))
+	bool bWriteTrajectories = false;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties, EditCondition="bWriteTrajectories", EditConditionHides))
+	FPCGExBox3DTrajectoryDetails Trajectories;
 
 	bool WantsPruning() const { return bPruneUnsettled || bPruneUntouched || bPruneByDistance; }
 };

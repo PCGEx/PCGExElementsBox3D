@@ -41,8 +41,34 @@ bool FPCGExBox3DOutputDetails::Validate(FPCGExContext* InContext) const
 	return true;
 }
 
+bool FPCGExBox3DTrajectoryDetails::Validate(FPCGExContext* InContext) const
+{
+	if (!FMath::IsFinite(Spacing) || !FMath::IsFinite(MinLength))
+	{
+		PCGE_LOG_C(Error, GraphAndLog, InContext, FTEXT("The spacing and the minimum length of trajectories must be finite numbers."));
+		return false;
+	}
+
+	if (bWriteTime) { PCGEX_VALIDATE_NAME_C(InContext, TimeAttributeName) }
+	if (bWriteSpeed) { PCGEX_VALIDATE_NAME_C(InContext, SpeedAttributeName) }
+	if (bWriteImpact) { PCGEX_VALIDATE_NAME_C(InContext, ImpactAttributeName) }
+	return true;
+}
+
 namespace PCGExBox3D
 {
+	void AddTrajectoriesPin(TArray<FPCGPinProperties>& PinProperties, const bool bEnabled)
+	{
+		if (bEnabled)
+		{
+			PCGEX_PIN_POINTS(Labels::OutputTrajectoriesLabel, "The path each point followed, with the attributes the point came with. Points that did not move have none.", Normal)
+		}
+		else
+		{
+			PCGEX_PIN_POINTS(Labels::OutputTrajectoriesLabel, "The path each point followed. Empty: Write Trajectories is off.", Advanced)
+		}
+	}
+
 	void AddInputPins(TArray<FPCGPinProperties>& PinProperties, const FPCGExBox3DCollisionDetails& InCollision)
 	{
 		if (InCollision.HasStagedSource())

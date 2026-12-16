@@ -17,7 +17,8 @@
 EPCGChangeType UPCGExBox3DSimulateSettings::GetChangeTypeForProperty(const FName& InPropertyName) const
 {
 	const EPCGChangeType ChangeType = Super::GetChangeTypeForProperty(InPropertyName);
-	return PCGExBox3D::ChangesPins(InPropertyName) ? ChangeType | EPCGChangeType::Structural : ChangeType;
+	const bool bChangesPins = PCGExBox3D::ChangesPins(InPropertyName) || InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGExBox3DSimulateSettings, bWriteTrajectories);
+	return bChangesPins ? ChangeType | EPCGChangeType::Structural : ChangeType;
 }
 #endif
 
@@ -28,10 +29,17 @@ TArray<FPCGPinProperties> UPCGExBox3DSimulateSettings::InputPinProperties() cons
 	return PinProperties;
 }
 
+TArray<FPCGPinProperties> UPCGExBox3DSimulateSettings::OutputPinProperties() const
+{
+	TArray<FPCGPinProperties> PinProperties = Super::OutputPinProperties();
+	PCGExBox3D::AddTrajectoriesPin(PinProperties, bWriteTrajectories);
+	return PinProperties;
+}
+
 bool UPCGExBox3DSimulateSettings::WantsDataStealing() const
 {
-	// Pruning rebuilds the points.
-	return Super::WantsDataStealing() && !WantsPruning();
+	// Pruning rebuilds the points, and trajectories inherit from the input.
+	return Super::WantsDataStealing() && !WantsPruning() && !bWriteTrajectories;
 }
 
 PCGExData::EIOInit UPCGExBox3DSimulateSettings::GetMainDataInitializationPolicy() const
@@ -74,9 +82,14 @@ bool FPCGExBox3DSimulateElement::Boot(FPCGExContext* InContext) const
 	PCGEX_CONTEXT_AND_SETTINGS(Box3DSimulate)
 
 	Context->Runner = MakeShared<PCGExBox3D::FRunner>(Context);
-	return Context->Runner->Boot(
+	if (!Context->Runner->Boot(
 		Context->MainPoints.ToSharedRef(), Settings->Collision, Settings->Colliders, Settings->Simulation, Settings->Outputs,
-		/*bTrackContacts=*/Settings->bPruneUntouched);
+		/*bTrackContacts=*/Settings->bPruneUntouched))
+	{
+		return false;
+	}
+
+	return !Settings->bWriteTrajectories || Context->Runner->RecordTrajectories(Settings->Trajectories);
 }
 
 void FPCGExBox3DSimulateElement::PostLoadAssetsDependencies(FPCGExContext* InContext) const
@@ -121,6 +134,7 @@ bool FPCGExBox3DSimulateElement::AdvanceWork(FPCGExContext* InContext, const UPC
 	PCGEX_POINTS_BATCH_PROCESSING(PCGExCommon::States::State_Done)
 
 	Context->MainPoints->StageOutputs();
+	Context->Runner->StageTrajectories();
 	return Context->TryComplete();
 }
 
@@ -170,20 +184,25 @@ namespace PCGExBox3DSimulate
 
 		const TArray<double> Distances = PointBodies->ApplyResults();
 
-		if (!Settings->WantsPruning())
-		{
-			PointDataFacade->WriteFastest(TaskManager);
-			return;
-		}
-
 		TArray<int8> Keep;
-		Keep.SetNumUninitialized(Distances.Num());
+		if (Settings->WantsPruning())
+		{
+			Keep.SetNumUninitialized(Distances.Num());
+		}
 		for (int32 i = 0; i < Keep.Num(); i++)
 		{
 			const PCGExBox3D::FBody& Body = PointBodies->Bodies[i];
 			Keep[i] = !(Settings->bPruneUnsettled && !Body.bSettled)
 				&& !(Settings->bPruneUntouched && !Body.bTouchedCollider && !Body.bTouchedBody)
 				&& !(Settings->bPruneByDistance && Distances[i] > Settings->MaxDistance);
+		}
+
+		Context->Runner->WriteTrajectories(*PointBodies, Keep);
+
+		if (!Settings->WantsPruning())
+		{
+			PointDataFacade->WriteFastest(TaskManager);
+			return;
 		}
 
 		PointDataFacade->WriteBuffers(

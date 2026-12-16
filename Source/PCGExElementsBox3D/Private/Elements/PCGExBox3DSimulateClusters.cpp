@@ -35,7 +35,8 @@ UPCGExBox3DSimulateClustersSettings::UPCGExBox3DSimulateClustersSettings(const F
 EPCGChangeType UPCGExBox3DSimulateClustersSettings::GetChangeTypeForProperty(const FName& InPropertyName) const
 {
 	const EPCGChangeType ChangeType = Super::GetChangeTypeForProperty(InPropertyName);
-	return PCGExBox3D::ChangesPins(InPropertyName) ? ChangeType | EPCGChangeType::Structural : ChangeType;
+	const bool bChangesPins = PCGExBox3D::ChangesPins(InPropertyName) || InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGExBox3DSimulateClustersSettings, bWriteTrajectories);
+	return bChangesPins ? ChangeType | EPCGChangeType::Structural : ChangeType;
 }
 #endif
 
@@ -45,6 +46,19 @@ TArray<FPCGPinProperties> UPCGExBox3DSimulateClustersSettings::InputPinPropertie
 	PCGEX_PIN_FILTERS(PCGExBox3DSimulateClusters::Labels::SourcePinnedFiltersLabel, "Vtx that pass these filters never move: the others hang from them, and collide with them. Without filters, nothing is pinned.", Normal)
 	PCGExBox3D::AddInputPins(PinProperties, Collision);
 	return PinProperties;
+}
+
+TArray<FPCGPinProperties> UPCGExBox3DSimulateClustersSettings::OutputPinProperties() const
+{
+	TArray<FPCGPinProperties> PinProperties = Super::OutputPinProperties();
+	PCGExBox3D::AddTrajectoriesPin(PinProperties, bWriteTrajectories);
+	return PinProperties;
+}
+
+bool UPCGExBox3DSimulateClustersSettings::WantsDataStealing() const
+{
+	// Trajectories inherit from the input.
+	return Super::WantsDataStealing() && !bWriteTrajectories;
 }
 
 PCGExData::EIOInit UPCGExBox3DSimulateClustersSettings::GetMainOutputInitMode() const
@@ -125,7 +139,12 @@ bool FPCGExBox3DSimulateClustersElement::Boot(FPCGExContext* InContext) const
 	{
 		Context->Runner->TrackLinks();
 	}
-	return Context->Runner->Boot(Context->MainPoints.ToSharedRef(), Settings->Collision, Settings->Colliders, Settings->Simulation, Settings->Outputs);
+	if (!Context->Runner->Boot(Context->MainPoints.ToSharedRef(), Settings->Collision, Settings->Colliders, Settings->Simulation, Settings->Outputs))
+	{
+		return false;
+	}
+
+	return !Settings->bWriteTrajectories || Context->Runner->RecordTrajectories(Settings->Trajectories);
 }
 
 void FPCGExBox3DSimulateClustersElement::PostLoadAssetsDependencies(FPCGExContext* InContext) const
@@ -173,6 +192,7 @@ bool FPCGExBox3DSimulateClustersElement::AdvanceWork(FPCGExContext* InContext, c
 	PCGEX_CLUSTER_BATCH_PROCESSING(PCGExCommon::States::State_Done)
 
 	Context->OutputPointsAndEdges();
+	Context->Runner->StageTrajectories();
 	return Context->TryComplete();
 }
 
@@ -393,6 +413,7 @@ namespace PCGExBox3DSimulateClusters
 		{
 			(void)PointBodies->ApplyResults();
 			ReturnLinks();
+			GetContext<FPCGExBox3DSimulateClustersContext>()->Runner->WriteTrajectories(*PointBodies);
 		}
 
 		TBatch<FProcessor>::Write();

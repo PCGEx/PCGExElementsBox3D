@@ -50,6 +50,9 @@ namespace PCGExBox3D
 		/** Only needed for the output that says it. */
 		TArray<FName> CollisionSources;
 
+		/** Same order as the points. Empty unless FRunner::RecordTrajectories was called. */
+		TArray<TArray<FTrajectorySample>> Trajectories;
+
 		/** False if a setting reads something the points do not have. The output must exist. The details must outlive this. */
 		bool Init(const FPCGExBox3DBodyDetails& InBody, const FPCGExBox3DOutputDetails& InOutputs);
 
@@ -61,6 +64,9 @@ namespace PCGExBox3D
 
 		/** Moves the points and fills the output attributes, which are still to be written. Returns how far each point moved. */
 		TArray<double> ApplyResults();
+
+		/** Adds the paths that points followed to OutPaths, leaving out the points where InKeep is 0. An empty InKeep keeps all. */
+		void WriteTrajectories(const FPCGExBox3DTrajectoryDetails& InDetails, PCGExData::FPointIOCollection& OutPaths, TConstArrayView<int8> InKeep = {}) const;
 
 		/** False when the points lack the attribute that tells which start asleep. */
 		bool KnowsWhatSleeps() const { return StartAsleep.IsValid(); }
@@ -111,6 +117,9 @@ namespace PCGExBox3D
 		/** Makes the simulations fill FLink::PeakForce. Call before Start. */
 		void TrackLinks() { SimulationSettings.bTrackLinks = true; }
 
+		/** Makes the simulations record where points go. Call after Boot, before Start. False, with an error, if a setting cannot be used. The details must outlive this. */
+		bool RecordTrajectories(const FPCGExBox3DTrajectoryDetails& InDetails);
+
 		void AddAssetDependencies() const;
 		void FinishCollision();
 
@@ -119,6 +128,15 @@ namespace PCGExBox3D
 
 		/** Simulates on tasks, so it returns at once. The results are in the bodies when the task manager is done. */
 		void Start(const TSharedPtr<PCGExMT::FTaskManager>& InTaskManager, TArray<TSharedRef<FPointBodies>>&& InInputs, EPCGExBox3DWorldScope InScope);
+
+		/**
+		 * Turns what was recorded into paths, leaving out the points where InKeep is 0. An empty InKeep keeps all. Once the
+		 * simulations are done, and before anything is written to the metadata of the points. Inputs can do it at the same time.
+		 * Like StageTrajectories, does nothing unless RecordTrajectories was called.
+		 */
+		void WriteTrajectories(const FPointBodies& InInput, TConstArrayView<int8> InKeep = {}) const;
+
+		void StageTrajectories() const;
 
 	private:
 		void Bake();
@@ -137,6 +155,10 @@ namespace PCGExBox3D
 		FColliderSources ColliderSources;
 		TUniquePtr<FCollisionResolver> Resolver;
 		bool bWriteCollisionSources = false;
+
+		/** Both null unless trajectories are recorded. */
+		const FPCGExBox3DTrajectoryDetails* TrajectoryDetails = nullptr;
+		TSharedPtr<PCGExData::FPointIOCollection> Trajectories;
 
 		/** In the resolver, per input. */
 		TArray<int32> ResolvedInputs;

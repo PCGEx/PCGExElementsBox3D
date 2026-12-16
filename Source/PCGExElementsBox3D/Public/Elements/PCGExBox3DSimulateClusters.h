@@ -44,6 +44,7 @@ public:
 	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
 #endif
 
+	virtual bool WantsDataStealing() const override;
 	virtual PCGExData::EIOInit GetMainOutputInitMode() const override;
 	virtual PCGExData::EIOInit GetEdgeOutputInitMode() const override;
 
@@ -55,6 +56,7 @@ protected:
 
 	virtual FPCGElementPtr CreateElement() const override;
 	virtual TArray<FPCGPinProperties> InputPinProperties() const override;
+	virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
 	//~End UPCGSettings
 
 public:
@@ -137,6 +139,13 @@ public:
 	/** Name of the 'double' attribute, on the edges, to write the heaviest weight the edge had to hold to, in kilograms, sudden pulls included. Slower, and unless edges can break already, the points can end up slightly elsewhere. 0 if the edge started asleep and never woke up. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs|Edges", meta=(DisplayName="Peak Load", PCG_Overridable, EditCondition="bWritePeakLoad"))
 	FName PeakLoadAttributeName = FName("PeakLoad");
+
+	/** Also output the path each vtx followed, one data per vtx. The vtx end up in the same place either way. Pinned vtx have no path. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_NotOverridable))
+	bool bWriteTrajectories = false;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties, EditCondition="bWriteTrajectories", EditConditionHides))
+	FPCGExBox3DTrajectoryDetails Trajectories;
 };
 
 struct FPCGExBox3DSimulateClustersContext final : FPCGExClustersProcessorContext

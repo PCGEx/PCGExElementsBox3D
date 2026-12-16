@@ -7,6 +7,7 @@
 #include "PCGExCoreMacros.h"
 #include "PCGExLog.h"
 #include "PCGModule.h"
+#include "Clusters/PCGExClustersHelpers.h"
 #include "Core/PCGExContext.h"
 #include "Core/PCGExMT.h"
 #include "Data/PCGBasePointData.h"
@@ -14,6 +15,8 @@
 #include "Data/PCGExPointIO.h"
 #include "Details/PCGExSettingsDetails.h"
 #include "Helpers/PCGExMetaHelpers.h"
+#include "Helpers/PCGExPointArrayDataHelpers.h"
+#include "Paths/PCGExPathsHelpers.h"
 
 namespace PCGExBox3D
 {
@@ -159,6 +162,87 @@ namespace PCGExBox3D
 		return Distances;
 	}
 
+	void FPointBodies::WriteTrajectories(const FPCGExBox3DTrajectoryDetails& InDetails, PCGExData::FPointIOCollection& OutPaths, const TConstArrayView<int8> InKeep) const
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FPointBodies::WriteTrajectories);
+
+		const double StartTime = FPlatformTime::Seconds();
+		TArray<int32> Selected;
+		for (int32 i = 0; i < Trajectories.Num(); i++)
+		{
+			const TArray<FTrajectorySample>& Samples = Trajectories[i];
+			if (Samples.Num() < 2 || (!InKeep.IsEmpty() && !InKeep[i]))
+			{
+				continue;
+			}
+
+			double Length = 0;
+			for (int32 k = 1; k < Samples.Num() && Length < InDetails.MinLength; k++)
+			{
+				Length += FVector::Dist(Samples[k - 1].Location, Samples[k].Location);
+			}
+			if (Length >= InDetails.MinLength)
+			{
+				Selected.Add(i);
+			}
+		}
+
+		if (Selected.IsEmpty())
+		{
+			return;
+		}
+
+		TArray<TSharedPtr<PCGExData::FPointIO>> Paths;
+		Paths.SetNum(Selected.Num());
+		if (!OutPaths.EmplaceBatch(Paths, Facade->Source, PCGExData::EIOInit::New))
+		{
+			return;
+		}
+
+		PCGEX_PARALLEL_FOR(
+			Selected.Num(),
+
+			const int32 PointIndex = Selected[i];
+			const TArray<FTrajectorySample>& Samples = Trajectories[PointIndex];
+			const TSharedPtr<PCGExData::FPointIO>& Path = Paths[i];
+
+			// Inputs add their paths at the same time.
+			Path->SetSortKey(Facade->Source->IOIndex, PointIndex);
+
+			// Made from vtx, it must not be mistaken for them.
+			PCGExClusters::Helpers::CleanupClusterData(Path);
+			PCGExPaths::Helpers::SetClosedLoop(Path, false);
+
+			(void)PCGExPointArrayDataHelpers::SetNumPointsAllocated(
+				Path->GetOut(), Samples.Num(), Path->GetAllocations() | EPCGPointNativeProperties::Transform);
+
+			TArray<int32>& SourceIndices = Path->GetIdxMapping(Samples.Num());
+			for (int32& SourceIndex : SourceIndices) { SourceIndex = PointIndex; }
+			Path->ConsumeIdxMapping(EPCGPointNativeProperties::All);
+
+			const TPCGValueRange<FTransform> OutTransforms = Path->GetOut()->GetTransformValueRange(false);
+
+			PCGEX_MAKE_SHARED(PathFacade, PCGExData::FFacade, Path.ToSharedRef())
+			const TSharedPtr<PCGExData::TBuffer<double>> TimeWriter = InDetails.bWriteTime ? PathFacade->GetWritable<double>(InDetails.TimeAttributeName, 0, true, PCGExData::EBufferInit::New) : nullptr;
+			const TSharedPtr<PCGExData::TBuffer<double>> SpeedWriter = InDetails.bWriteSpeed ? PathFacade->GetWritable<double>(InDetails.SpeedAttributeName, 0, true, PCGExData::EBufferInit::New) : nullptr;
+			const TSharedPtr<PCGExData::TBuffer<double>> ImpactWriter = InDetails.bWriteImpact ? PathFacade->GetWritable<double>(InDetails.ImpactAttributeName, 0, true, PCGExData::EBufferInit::New) : nullptr;
+
+			for (int32 k = 0; k < Samples.Num(); k++)
+			{
+				const FTrajectorySample& Sample = Samples[k];
+				OutTransforms[k].SetLocation(Sample.Location);
+				OutTransforms[k].SetRotation(Sample.Rotation);
+				if (TimeWriter) { TimeWriter->SetValue(k, Sample.Time); }
+				if (SpeedWriter) { SpeedWriter->SetValue(k, Sample.Speed); }
+				if (ImpactWriter) { ImpactWriter->SetValue(k, Sample.ImpactSpeed); }
+			}
+
+			PathFacade->WriteSynchronous();
+		)
+
+		UE_LOG(LogPCGEx, Verbose, TEXT("Box3D : %d trajectories written in %.1f ms."), Selected.Num(), (FPlatformTime::Seconds() - StartTime) * 1000);
+	}
+
 #pragma endregion
 
 #pragma region FRunner
@@ -224,6 +308,36 @@ namespace PCGExBox3D
 		ColliderSources.Resolve(Context, *Resolver);
 
 		return true;
+	}
+
+	bool FRunner::RecordTrajectories(const FPCGExBox3DTrajectoryDetails& InDetails)
+	{
+		if (!InDetails.Validate(Context))
+		{
+			return false;
+		}
+
+		TrajectoryDetails = &InDetails;
+		Trajectories = MakeShared<PCGExData::FPointIOCollection>(Context);
+		Trajectories->OutputPin = Labels::OutputTrajectoriesLabel;
+		SimulationSettings.bTrackImpacts = true;
+		return true;
+	}
+
+	void FRunner::WriteTrajectories(const FPointBodies& InInput, const TConstArrayView<int8> InKeep) const
+	{
+		if (Trajectories)
+		{
+			InInput.WriteTrajectories(*TrajectoryDetails, *Trajectories, InKeep);
+		}
+	}
+
+	void FRunner::StageTrajectories() const
+	{
+		if (Trajectories)
+		{
+			Trajectories->StageOutputs();
+		}
 	}
 
 	void FRunner::AddAssetDependencies() const
@@ -371,8 +485,13 @@ namespace PCGExBox3D
 		FSimulationSettings LocalSettings = SimulationSettings;
 		LocalSettings.NumWorkers = GetBestNumWorkers(NumLocalBodies, NumBodies);
 
+		FTrajectories LocalTrajectories;
+		LocalTrajectories.Spacing = TrajectoryDetails ? TrajectoryDetails->Spacing : 0;
+
 		const double StartTime = FPlatformTime::Seconds();
-		const ESimulationResult Result = PCGExBox3D::Simulate(LocalSettings, Groups, Colliders, [this]() { return Context->IsWorkCancelled(); }, Links);
+		const ESimulationResult Result = PCGExBox3D::Simulate(
+			LocalSettings, Groups, Colliders, [this]() { return Context->IsWorkCancelled(); }, Links,
+			TrajectoryDetails ? &LocalTrajectories : nullptr);
 
 		if (Result == ESimulationResult::TooManyWorlds)
 		{
@@ -394,6 +513,19 @@ namespace PCGExBox3D
 			for (FLink& Link : Input->Links)
 			{
 				Link = Links[NumCopied++];
+			}
+		}
+
+		if (TrajectoryDetails)
+		{
+			int32 BodyIndex = 0;
+			for (const TSharedRef<FPointBodies>& Input : InInputs)
+			{
+				Input->Trajectories.SetNum(Input->Bodies.Num());
+				for (TArray<FTrajectorySample>& Samples : Input->Trajectories)
+				{
+					Samples = MoveTemp(LocalTrajectories.Bodies[BodyIndex++]);
+				}
 			}
 		}
 

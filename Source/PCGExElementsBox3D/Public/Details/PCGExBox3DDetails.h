@@ -242,15 +242,61 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DOutputDetails
 	bool Validate(FPCGExContext* InContext) const;
 };
 
+/** The paths that points followed. */
+USTRUCT(BlueprintType)
+struct PCGEXELEMENTSBOX3D_API FPCGExBox3DTrajectoryDetails
+{
+	GENERATED_BODY()
+
+	/** Distance between two points of a path. The start, the end and every impact are always there. Smaller follows bounces more closely, and makes more points. At 0, there is one for every simulation step. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_Overridable, ClampMin=0, Units="cm"))
+	double Spacing = 50;
+
+	/** Points that travelled less than this get no path. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_Overridable, ClampMin=0, Units="cm"))
+	double MinLength = 1;
+
+	/** Write when the point was there. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_NotOverridable, InlineEditConditionToggle))
+	bool bWriteTime = true;
+
+	/** Name of the 'double' attribute, on the paths, to write the simulated time to, in seconds. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(DisplayName="Time", PCG_Overridable, EditCondition="bWriteTime"))
+	FName TimeAttributeName = FName("Time");
+
+	/** Write how fast the point was. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_NotOverridable, InlineEditConditionToggle))
+	bool bWriteSpeed = true;
+
+	/** Name of the 'double' attribute, on the paths, to write the speed to, in cm/s. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(DisplayName="Speed", PCG_Overridable, EditCondition="bWriteSpeed"))
+	FName SpeedAttributeName = FName("Speed");
+
+	/** Write where the point hit something, and how hard. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_NotOverridable, InlineEditConditionToggle))
+	bool bWriteImpact = true;
+
+	/** Name of the 'double' attribute, on the paths, to write the speed of the impact to, in cm/s. 0 where nothing was hit at more than 10 cm/s. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(DisplayName="Impact", PCG_Overridable, EditCondition="bWriteImpact"))
+	FName ImpactAttributeName = FName("Impact");
+
+	/** False, with an error, if a value or an attribute name cannot be used. */
+	bool Validate(FPCGExContext* InContext) const;
+};
+
 namespace PCGExBox3D
 {
 	namespace Labels
 	{
 		const FName SourceCollidersLabel = FName("Colliders");
+		const FName OutputTrajectoriesLabel = FName("Trajectories");
 	}
 
 	/** The Map and the Colliders pins. */
 	void AddInputPins(TArray<FPCGPinProperties>& PinProperties, const FPCGExBox3DCollisionDetails& InCollision);
+
+	/** The Trajectories pin. */
+	void AddTrajectoriesPin(TArray<FPCGPinProperties>& PinProperties, bool bEnabled);
 
 #if WITH_EDITOR
 	/** Whether changing this property changes the pins. */

@@ -188,6 +188,32 @@ namespace PCGExBox3D
 		double Restitution = 0;
 	};
 
+	/** Where a body was at some point of the simulation. */
+	struct FTrajectorySample
+	{
+		/** Seconds. */
+		double Time = 0;
+
+		FVector Location = FVector::ZeroVector;
+		FQuat Rotation = FQuat::Identity;
+
+		/** cm/s. */
+		double Speed = 0;
+
+		/** Hardest impact since the previous sample, in cm/s. Needs FSimulationSettings::bTrackImpacts. */
+		double ImpactSpeed = 0;
+	};
+
+	/** The way every body went. */
+	struct FTrajectories
+	{
+		/** A body is sampled once it is this far from its previous sample, in centimeters. It also is where it starts, stops, or hits something. */
+		double Spacing = 0;
+
+		/** Result: for every body of every group, in order. Empty for bodies that never moved, and a single sample for those that only turned. */
+		TArray<TArray<FTrajectorySample>> Bodies;
+	};
+
 	struct FSimulationSettings
 	{
 		/** cm/s2. */
@@ -234,11 +260,13 @@ namespace PCGExBox3D
 	 * Simulates all groups together in one world, then writes the final placement and the results into the bodies.
 	 * Disabled and invalid bodies are left out and unchanged, and so are links that are invalid or attached to them. Same input in the same order gives the same result, to the bit.
 	 * Any thread. IsCancelled is polled before every step; bodies are unchanged unless the result is Success.
+	 * Recording trajectories does not change the result. They are incomplete unless the result is Success.
 	 */
 	PCGEXELEMENTSBOX3D_API ESimulationResult Simulate(
 		const FSimulationSettings& InSettings,
 		TConstArrayView<TArrayView<FBody>> Groups,
 		const FColliders& InColliders,
 		TFunctionRef<bool()> IsCancelled,
-		TArrayView<FLink> InOutLinks = {});
+		TArrayView<FLink> InOutLinks = {},
+		FTrajectories* OutTrajectories = nullptr);
 }

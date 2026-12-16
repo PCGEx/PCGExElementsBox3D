@@ -27,6 +27,9 @@ namespace PCGExBox3D
 		// Slower impacts are not reported, in cm/s.
 		constexpr double MinImpactSpeed = 10;
 
+		// Samples of a trajectory closer than this are the same one, in centimeters.
+		constexpr double MinSampleDistance = 0.1;
+
 		// Cosine between "up" and the contact direction from which a contact holds the body up.
 		constexpr double MinSupport = 0.1;
 
@@ -197,6 +200,119 @@ namespace PCGExBox3D
 				}
 			}
 		}
+
+		/** Samples where bodies go, after each step. */
+		class FRecorder
+		{
+		public:
+			/** Tracked has the simulated bodies of Groups, in the same order. */
+			FRecorder(FTrajectories& OutTrajectories, const TArray<FTracked>& InTracked, const TConstArrayView<TArrayView<FBody>> Groups)
+				: Trajectories(OutTrajectories), Tracked(InTracked)
+			{
+				int32 NumBodies = 0;
+				Indices.Reserve(Tracked.Num());
+				for (const TArrayView<FBody>& Group : Groups)
+				{
+					for (const FBody& Body : Group)
+					{
+						if (Tracked.IsValidIndex(Indices.Num()) && Tracked[Indices.Num()].Body == &Body)
+						{
+							Indices.Add(NumBodies);
+						}
+						NumBodies++;
+					}
+				}
+
+				ImpactSpeeds.SetNumZeroed(Tracked.Num());
+				Trajectories.Bodies.Reset();
+				Trajectories.Bodies.SetNum(NumBodies);
+			}
+
+			void Record(const b3WorldId WorldId, const double StartTime, const double EndTime)
+			{
+				const b3ContactEvents Contacts = b3World_GetContactEvents(WorldId);
+				for (int32 i = 0; i < Contacts.hitCount; i++)
+				{
+					const b3ContactHitEvent& Hit = Contacts.hitEvents[i];
+					for (const b3ShapeId ShapeId : {Hit.shapeIdA, Hit.shapeIdB})
+					{
+						if (const FTracked* Body = GetTracked(b3Shape_GetBody(ShapeId)))
+						{
+							double& ImpactSpeed = ImpactSpeeds[GetIndex(Body)];
+							ImpactSpeed = FMath::Max(ImpactSpeed, Hit.approachSpeed * Convert::ToCentimeters);
+						}
+					}
+				}
+
+				const b3BodyEvents Moves = b3World_GetBodyEvents(WorldId);
+				for (int32 i = 0; i < Moves.moveCount; i++)
+				{
+					const b3BodyMoveEvent& Move = Moves.moveEvents[i];
+					const int32 Index = GetIndex(static_cast<const FTracked*>(Move.userData));
+					TArray<FTrajectorySample>& Samples = Trajectories.Bodies[Indices[Index]];
+
+					if (Samples.IsEmpty())
+					{
+						const FBody& Body = *Tracked[Index].Body;
+						Samples.Add({StartTime, Body.Location, Body.Rotation, Body.bStartAsleep ? 0 : Body.LinearVelocity.Size()});
+					}
+
+					const FVector Location = Convert::Position(Move.transform.p);
+					const double Distance = FVector::Dist(Samples.Last().Location, Location);
+					const double ImpactSpeed = ImpactSpeeds[Index];
+					if (Distance >= FMath::Max(Trajectories.Spacing, MinSampleDistance) || (ImpactSpeed > 0 && Distance >= MinSampleDistance))
+					{
+						const double Speed = Convert::Vector(b3Body_GetLinearVelocity(Move.bodyId)).Size();
+						Samples.Add({EndTime, Location, Convert::Rotation(Move.transform.q), Speed, ImpactSpeed});
+					}
+					else if (ImpactSpeed > 0)
+					{
+						Samples.Last().ImpactSpeed = FMath::Max(Samples.Last().ImpactSpeed, ImpactSpeed);
+					}
+					ImpactSpeeds[Index] = 0;
+				}
+			}
+
+			/** Ends every trajectory exactly where its body is. Once the results are in the bodies. */
+			void Finish(const double EndTime)
+			{
+				for (int32 i = 0; i < Tracked.Num(); i++)
+				{
+					const FBody& Body = *Tracked[i].Body;
+					TArray<FTrajectorySample>& Samples = Trajectories.Bodies[Indices[i]];
+					if (Samples.IsEmpty())
+					{
+						continue;
+					}
+
+					const double Speed = Body.EndLinearVelocity.Size();
+					if (FVector::Dist(Samples.Last().Location, Body.Location) >= MinSampleDistance)
+					{
+						Samples.Add({Body.bSettled ? Body.SettleTime : EndTime, Body.Location, Body.Rotation, Speed});
+					}
+					else if (Samples.Num() > 1)
+					{
+						// It has been here since then, so the time stays.
+						FTrajectorySample& Last = Samples.Last();
+						Last.Location = Body.Location;
+						Last.Rotation = Body.Rotation;
+						Last.Speed = Speed;
+					}
+				}
+			}
+
+		private:
+			FTrajectories& Trajectories;
+			const TArray<FTracked>& Tracked;
+
+			/** For each tracked body, where it is in the trajectories. */
+			TArray<int32> Indices;
+
+			/** For each tracked body, since its last move. */
+			TArray<double> ImpactSpeeds;
+
+			int32 GetIndex(const FTracked* InTracked) const { return static_cast<int32>(InTracked - Tracked.GetData()); }
+		};
 
 		void SetupLink(b3JointDef& Def, FLink& InLink, const b3BodyId A, const b3BodyId B)
 		{
@@ -545,7 +661,8 @@ namespace PCGExBox3D
 		const TConstArrayView<TArrayView<FBody>> Groups,
 		const FColliders& InColliders,
 		const TFunctionRef<bool()> IsCancelled,
-		const TArrayView<FLink> InOutLinks)
+		const TArrayView<FLink> InOutLinks,
+		FTrajectories* OutTrajectories)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::Simulate);
 
@@ -596,6 +713,12 @@ namespace PCGExBox3D
 		}
 		Linker.Add(World.GetId());
 
+		TOptional<FRecorder> Recorder;
+		if (OutTrajectories)
+		{
+			Recorder.Emplace(*OutTrajectories, Tracked, Groups);
+		}
+
 		const int32 StepsPerSecond = FMath::Max(InSettings.StepsPerSecond, 1);
 		const int32 SubSteps = FMath::Max(InSettings.SubSteps, 1);
 
@@ -607,7 +730,8 @@ namespace PCGExBox3D
 		const float TimeStep = 1.0f / static_cast<float>(StepsPerSecond * NumParts);
 		const int64 NumSteps = FMath::CeilToInt64(FMath::Max(InSettings.MaxDuration, 0.0) * StepsPerSecond);
 
-		for (int64 Step = 0; Step < NumSteps; ++Step)
+		int64 Step = 0;
+		for (; Step < NumSteps; ++Step)
 		{
 			if (IsCancelled())
 			{
@@ -624,6 +748,12 @@ namespace PCGExBox3D
 				}
 
 				TrackSettling(World.GetId(), static_cast<double>(Step + 1) / StepsPerSecond);
+				if (Recorder)
+				{
+					const double NumDone = static_cast<double>(Step * NumParts + Part);
+					const double NumPerSecond = static_cast<double>(StepsPerSecond) * NumParts;
+					Recorder->Record(World.GetId(), NumDone / NumPerSecond, (NumDone + 1) / NumPerSecond);
+				}
 				if (bMeasureLinks)
 				{
 					Linker.AddForces();
@@ -664,6 +794,10 @@ namespace PCGExBox3D
 			FindSupport(Result, Up, Contacts);
 		}
 		Linker.Finish();
+		if (Recorder)
+		{
+			Recorder->Finish(static_cast<double>(FMath::Min(Step + 1, NumSteps)) / StepsPerSecond);
+		}
 
 		return ESimulationResult::Success;
 	}
