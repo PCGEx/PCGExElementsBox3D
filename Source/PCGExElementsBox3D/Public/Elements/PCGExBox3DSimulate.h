@@ -24,6 +24,8 @@ public:
 	{
 		return PCGEX_NODE_COLOR_OPTIN_NAME(Transform);
 	}
+
+	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
 #endif
 
 	virtual bool WantsDataStealing() const override;
@@ -43,6 +45,10 @@ public:
 	/** Which points can collide with each other. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable))
 	EPCGExBox3DWorldScope WorldScope = EPCGExBox3DWorldScope::PerInput;
+
+	/** Where points find their collision. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))
+	FPCGExBox3DCollisionDetails Collision;
 
 	/** What the points are made of. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))

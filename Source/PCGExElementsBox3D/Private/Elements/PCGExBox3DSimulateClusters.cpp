@@ -31,11 +31,19 @@ UPCGExBox3DSimulateClustersSettings::UPCGExBox3DSimulateClustersSettings(const F
 	Simulation.SubSteps = 8;
 }
 
+#if WITH_EDITOR
+EPCGChangeType UPCGExBox3DSimulateClustersSettings::GetChangeTypeForProperty(const FName& InPropertyName) const
+{
+	const EPCGChangeType ChangeType = Super::GetChangeTypeForProperty(InPropertyName);
+	return PCGExBox3D::ChangesPins(InPropertyName) ? ChangeType | EPCGChangeType::Structural : ChangeType;
+}
+#endif
+
 TArray<FPCGPinProperties> UPCGExBox3DSimulateClustersSettings::InputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties = Super::InputPinProperties();
 	PCGEX_PIN_FILTERS(PCGExBox3DSimulateClusters::Labels::SourcePinnedFiltersLabel, "Vtx that pass these filters never move: the others hang from them, and collide with them. Without filters, nothing is pinned.", Normal)
-	PCGExBox3D::AddInputPins(PinProperties, Body, Colliders);
+	PCGExBox3D::AddInputPins(PinProperties, Collision);
 	return PinProperties;
 }
 
@@ -93,7 +101,7 @@ bool FPCGExBox3DSimulateClustersElement::CanExecuteOnlyOnMainThread(FPCGContext*
 	}
 
 	const UPCGExBox3DSimulateClustersSettings* Settings = Context->GetInputSettings<UPCGExBox3DSimulateClustersSettings>();
-	return PCGExBox3D::FRunner::NeedsGameThread(Context, Settings->Body, Settings->Colliders);
+	return PCGExBox3D::FRunner::NeedsGameThread(Context, Settings->Collision, Settings->GetMainInputPin());
 }
 
 bool FPCGExBox3DSimulateClustersElement::Boot(FPCGExContext* InContext) const
@@ -117,7 +125,7 @@ bool FPCGExBox3DSimulateClustersElement::Boot(FPCGExContext* InContext) const
 	{
 		Context->Runner->TrackLinks();
 	}
-	return Context->Runner->Boot(Context->MainPoints.ToSharedRef(), Settings->Body, Settings->Colliders, Settings->Simulation, Settings->Outputs);
+	return Context->Runner->Boot(Context->MainPoints.ToSharedRef(), Settings->Collision, Settings->Colliders, Settings->Simulation, Settings->Outputs);
 }
 
 void FPCGExBox3DSimulateClustersElement::PostLoadAssetsDependencies(FPCGExContext* InContext) const
@@ -125,7 +133,7 @@ void FPCGExBox3DSimulateClustersElement::PostLoadAssetsDependencies(FPCGExContex
 	FPCGExClustersProcessorElement::PostLoadAssetsDependencies(InContext);
 
 	PCGEX_CONTEXT(Box3DSimulateClusters)
-	Context->Runner->CaptureMeshes();
+	Context->Runner->FinishCollision();
 }
 
 void FPCGExBox3DSimulateClustersElement::RequestDynamicDependencies(FPCGExContext* InContext, const UPCGExSettings* InSettings) const

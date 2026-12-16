@@ -3,7 +3,9 @@
 
 #include "Core/PCGExBox3DGeometry.h"
 
+#include "UDynamicMesh.h"
 #include "Box3D/Box3DConversion.h"
+#include "DynamicMesh/DynamicMesh3.h"
 #include "PhysicsEngine/BodySetup.h"
 
 namespace PCGExBox3D
@@ -104,6 +106,176 @@ namespace PCGExBox3D
 		}
 
 		return !Meshes.IsEmpty();
+	}
+
+	bool FGeometrySource::IsEmpty() const
+	{
+		return Hulls.IsEmpty() && Spheres.IsEmpty() && Capsules.IsEmpty() && Meshes.IsEmpty() && Triangles.IsEmpty();
+	}
+
+	bool FGeometrySource::AppendDynamicMesh(const UDynamicMesh* InMesh, const FVector& InOffset)
+	{
+		if (!InMesh)
+		{
+			return false;
+		}
+
+		FTriangles New;
+		InMesh->ProcessMesh([&New, &InOffset](const UE::Geometry::FDynamicMesh3& Mesh)
+		{
+			// Ids can have holes.
+			TArray<int32> Remap;
+			Remap.Init(INDEX_NONE, Mesh.MaxVertexID());
+			New.Vertices.Reserve(Mesh.VertexCount());
+			for (const int32 VertexId : Mesh.VertexIndicesItr())
+			{
+				const FVector Vertex = Mesh.GetVertex(VertexId) + InOffset;
+				if (!Vertex.ContainsNaN())
+				{
+					Remap[VertexId] = New.Vertices.Add(Vertex);
+				}
+			}
+
+			New.Indices.Reserve(Mesh.TriangleCount() * 3);
+			for (const int32 TriangleId : Mesh.TriangleIndicesItr())
+			{
+				const UE::Geometry::FIndex3i Triangle = Mesh.GetTriangle(TriangleId);
+				const int32 A = Remap[Triangle.A];
+				const int32 B = Remap[Triangle.B];
+				const int32 C = Remap[Triangle.C];
+				if (A != INDEX_NONE && B != INDEX_NONE && C != INDEX_NONE)
+				{
+					New.Indices.Append({A, B, C});
+				}
+			}
+		});
+
+		if (New.Indices.IsEmpty())
+		{
+			return false;
+		}
+		Triangles.Add(MoveTemp(New));
+		return true;
+	}
+
+	void FGeometrySource::WrapMeshes()
+	{
+		for (const Chaos::FTriangleMeshImplicitObjectPtr& Mesh : Meshes)
+		{
+			const auto& Particles = Mesh->Particles();
+			TArray<FVector>& Points = Hulls.AddDefaulted_GetRef();
+			Points.Reserve(static_cast<int32>(Particles.Size()));
+			for (uint32 i = 0; i < Particles.Size(); i++)
+			{
+				Points.Add(FVector(Particles.GetX(i)));
+			}
+		}
+		for (FTriangles& Mesh : Triangles)
+		{
+			Hulls.Add(MoveTemp(Mesh.Vertices));
+		}
+		Meshes.Reset();
+		Triangles.Reset();
+		bWrapMeshes = false;
+	}
+
+	void FGeometrySource::Append(const FGeometrySource& InOther, const FTransform& InFrom, const FTransform& InTo)
+	{
+		if (InOther.bWrapMeshes)
+		{
+			FGeometrySource Wrapped = InOther;
+			Wrapped.WrapMeshes();
+			Append(Wrapped, InFrom, InTo);
+			return;
+		}
+
+		if (InFrom.Equals(InTo, 0))
+		{
+			Hulls.Append(InOther.Hulls);
+			Spheres.Append(InOther.Spheres);
+			Capsules.Append(InOther.Capsules);
+			Meshes.Append(InOther.Meshes);
+			Triangles.Append(InOther.Triangles);
+			return;
+		}
+
+		auto Move = [&InFrom, &InTo](const FVector& Point) { return InTo.InverseTransformPosition(InFrom.TransformPosition(Point)); };
+
+		// Like everywhere else, the smallest scale wins: round shapes cannot be squashed.
+		const double RadiusScale = InFrom.GetScale3D().GetAbsMin() / FMath::Max(InTo.GetScale3D().GetAbsMin(), UE_DOUBLE_SMALL_NUMBER);
+
+		for (const TArray<FVector>& Hull : InOther.Hulls)
+		{
+			TArray<FVector>& Points = Hulls.AddDefaulted_GetRef();
+			Points.Reserve(Hull.Num());
+			for (const FVector& Point : Hull)
+			{
+				Points.Add(Move(Point));
+			}
+		}
+		for (const FSphere& Sphere : InOther.Spheres)
+		{
+			Spheres.Add({Move(Sphere.Center), Sphere.Radius * RadiusScale});
+		}
+		for (const FCapsule& Capsule : InOther.Capsules)
+		{
+			Capsules.Add({Move(Capsule.A), Move(Capsule.B), Capsule.Radius * RadiusScale});
+		}
+
+		// Mirroring turns triangles over.
+		const bool bMirrored = InFrom.GetDeterminant() * InTo.GetDeterminant() < 0;
+		auto AddTriangles = [&](TArray<FVector>&& InVertices, TArray<int32>&& InIndices, const bool bFlip)
+		{
+			for (FVector& Vertex : InVertices)
+			{
+				Vertex = Move(Vertex);
+			}
+			if (bFlip)
+			{
+				for (int32 i = 0; i + 2 < InIndices.Num(); i += 3)
+				{
+					Swap(InIndices[i + 1], InIndices[i + 2]);
+				}
+			}
+			Triangles.Add({MoveTemp(InVertices), MoveTemp(InIndices)});
+		};
+
+		for (const FTriangles& Mesh : InOther.Triangles)
+		{
+			AddTriangles(CopyTemp(Mesh.Vertices), CopyTemp(Mesh.Indices), bMirrored);
+		}
+
+		for (const Chaos::FTriangleMeshImplicitObjectPtr& Mesh : InOther.Meshes)
+		{
+			const auto& Particles = Mesh->Particles();
+			TArray<FVector> Vertices;
+			Vertices.Reserve(static_cast<int32>(Particles.Size()));
+			for (uint32 i = 0; i < Particles.Size(); i++)
+			{
+				Vertices.Add(FVector(Particles.GetX(i)));
+			}
+
+			TArray<int32> Indices;
+			auto CopyIndices = [&Indices](const auto& InTriangles)
+			{
+				Indices.Reserve(InTriangles.Num() * 3);
+				for (const auto& Triangle : InTriangles)
+				{
+					Indices.Append({static_cast<int32>(Triangle[0]), static_cast<int32>(Triangle[1]), static_cast<int32>(Triangle[2])});
+				}
+			};
+			if (Mesh->Elements().RequiresLargeIndices())
+			{
+				CopyIndices(Mesh->Elements().GetLargeIndexBuffer());
+			}
+			else
+			{
+				CopyIndices(Mesh->Elements().GetSmallIndexBuffer());
+			}
+
+			// Chaos triangles face the opposite way.
+			AddTriangles(MoveTemp(Vertices), MoveTemp(Indices), !bMirrored);
+		}
 	}
 
 #pragma endregion
@@ -219,6 +391,13 @@ namespace PCGExBox3D
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FGeometry::MakeFromSource);
 
+		if (InSource.bWrapMeshes && (!InSource.Meshes.IsEmpty() || !InSource.Triangles.IsEmpty()))
+		{
+			FGeometrySource Wrapped = InSource;
+			Wrapped.WrapMeshes();
+			return Make(Wrapped);
+		}
+
 		const TSharedPtr<FGeometry> New = MakeShareable(new FGeometry());
 
 		auto AddHull = [&New](const TArray<b3Vec3>& Points)
@@ -240,27 +419,11 @@ namespace PCGExBox3D
 			AddHull(Converted);
 		}
 
-		if (InSource.bWrapMeshes && !InSource.Meshes.IsEmpty())
+		for (const Chaos::FTriangleMeshImplicitObjectPtr& Source : InSource.Meshes)
 		{
-			Converted.Reset();
-			for (const Chaos::FTriangleMeshImplicitObjectPtr& Source : InSource.Meshes)
+			if (b3MeshData* Mesh = Geometry::MakeMesh(*Source))
 			{
-				const auto& Particles = Source->Particles();
-				for (uint32 i = 0; i < Particles.Size(); i++)
-				{
-					Converted.Add(Convert::Vector(FVector(Particles.GetX(i))));
-				}
-			}
-			AddHull(Converted);
-		}
-		else
-		{
-			for (const Chaos::FTriangleMeshImplicitObjectPtr& Source : InSource.Meshes)
-			{
-				if (b3MeshData* Mesh = Geometry::MakeMesh(*Source))
-				{
-					New->Meshes.Add(Mesh);
-				}
+				New->Meshes.Add(Mesh);
 			}
 		}
 

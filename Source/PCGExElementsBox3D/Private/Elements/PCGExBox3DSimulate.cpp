@@ -13,10 +13,18 @@
 
 #pragma region UPCGExBox3DSimulateSettings
 
+#if WITH_EDITOR
+EPCGChangeType UPCGExBox3DSimulateSettings::GetChangeTypeForProperty(const FName& InPropertyName) const
+{
+	const EPCGChangeType ChangeType = Super::GetChangeTypeForProperty(InPropertyName);
+	return PCGExBox3D::ChangesPins(InPropertyName) ? ChangeType | EPCGChangeType::Structural : ChangeType;
+}
+#endif
+
 TArray<FPCGPinProperties> UPCGExBox3DSimulateSettings::InputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties = Super::InputPinProperties();
-	PCGExBox3D::AddInputPins(PinProperties, Body, Colliders);
+	PCGExBox3D::AddInputPins(PinProperties, Collision);
 	return PinProperties;
 }
 
@@ -53,7 +61,7 @@ bool FPCGExBox3DSimulateElement::CanExecuteOnlyOnMainThread(FPCGContext* Context
 	}
 
 	const UPCGExBox3DSimulateSettings* Settings = Context->GetInputSettings<UPCGExBox3DSimulateSettings>();
-	return PCGExBox3D::FRunner::NeedsGameThread(Context, Settings->Body, Settings->Colliders);
+	return PCGExBox3D::FRunner::NeedsGameThread(Context, Settings->Collision, Settings->GetMainInputPin());
 }
 
 bool FPCGExBox3DSimulateElement::Boot(FPCGExContext* InContext) const
@@ -67,7 +75,7 @@ bool FPCGExBox3DSimulateElement::Boot(FPCGExContext* InContext) const
 
 	Context->Runner = MakeShared<PCGExBox3D::FRunner>(Context);
 	return Context->Runner->Boot(
-		Context->MainPoints.ToSharedRef(), Settings->Body, Settings->Colliders, Settings->Simulation, Settings->Outputs,
+		Context->MainPoints.ToSharedRef(), Settings->Collision, Settings->Colliders, Settings->Simulation, Settings->Outputs,
 		/*bTrackContacts=*/Settings->bPruneUntouched);
 }
 
@@ -76,7 +84,7 @@ void FPCGExBox3DSimulateElement::PostLoadAssetsDependencies(FPCGExContext* InCon
 	FPCGExPointsProcessorElement::PostLoadAssetsDependencies(InContext);
 
 	PCGEX_CONTEXT(Box3DSimulate)
-	Context->Runner->CaptureMeshes();
+	Context->Runner->FinishCollision();
 }
 
 void FPCGExBox3DSimulateElement::RequestDynamicDependencies(FPCGExContext* InContext, const UPCGExSettings* InSettings) const

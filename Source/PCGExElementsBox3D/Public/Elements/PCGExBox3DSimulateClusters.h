@@ -40,6 +40,8 @@ public:
 	//~Begin UPCGSettings
 #if WITH_EDITOR
 	PCGEX_NODE_INFOS(Box3DSimulateClusters, "Box3D : Simulate Clusters", "Runs a rigid body simulation on clusters, whose edges hold the points together, and moves the points where they end up.");
+
+	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
 #endif
 
 	virtual PCGExData::EIOInit GetMainOutputInitMode() const override;
@@ -99,6 +101,10 @@ public:
 	/** The weight an edge can hold before it breaks, in kilograms. 0 never breaks. Sudden pulls count for much more than what hangs still: write Peak Load to see what edges go through. Read from the edges. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable, EditCondition="bEdgesCanBreak", EditConditionHides))
 	FPCGExInputShorthandSelectorDoubleAbs MaxLoad = FPCGExInputShorthandSelectorDoubleAbs(FName("MaxLoad"), 100.0);
+
+	/** Where points find their collision. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))
+	FPCGExBox3DCollisionDetails Collision;
 
 	/** What the points are made of. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))

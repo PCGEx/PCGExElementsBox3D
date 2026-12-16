@@ -11,6 +11,7 @@
 #include "Async/ParallelFor.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "Core/PCGExBox3DCollisionResolver.h"
 #include "Core/PCGExBox3DGeometry.h"
 #include "Core/PCGExContext.h"
 #include "Data/PCGBasePointData.h"
@@ -179,42 +180,15 @@ namespace PCGExBox3D
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::BakeDynamicMesh);
 
+			// Vertices are in world space, and Box3D stores them as floats: keep them close to the origin.
+			const FVector Center = InData->GetBounds().GetCenter();
+			OutTransform = FTransform(Center);
+
 			FGeometrySource Source;
-			FGeometrySource::FTriangles& Triangles = Source.Triangles.AddDefaulted_GetRef();
-
-			InData->GetDynamicMesh()->ProcessMesh([&](const UE::Geometry::FDynamicMesh3& Mesh)
+			if (!Source.AppendDynamicMesh(InData->GetDynamicMesh(), -Center))
 			{
-				// Vertices are in world space, and Box3D stores them as floats: keep them close to the origin.
-				const FVector Center = Mesh.GetBounds().Center();
-				OutTransform = FTransform(Center);
-
-				// Ids can have holes.
-				TArray<int32> Remap;
-				Remap.Init(INDEX_NONE, Mesh.MaxVertexID());
-				Triangles.Vertices.Reserve(Mesh.VertexCount());
-				for (const int32 VertexId : Mesh.VertexIndicesItr())
-				{
-					const FVector Vertex = Mesh.GetVertex(VertexId) - Center;
-					if (!Vertex.ContainsNaN())
-					{
-						Remap[VertexId] = Triangles.Vertices.Add(Vertex);
-					}
-				}
-
-				Triangles.Indices.Reserve(Mesh.TriangleCount() * 3);
-				for (const int32 TriangleId : Mesh.TriangleIndicesItr())
-				{
-					const UE::Geometry::FIndex3i Triangle = Mesh.GetTriangle(TriangleId);
-					const int32 A = Remap[Triangle.A];
-					const int32 B = Remap[Triangle.B];
-					const int32 C = Remap[Triangle.C];
-					if (A != INDEX_NONE && B != INDEX_NONE && C != INDEX_NONE)
-					{
-						Triangles.Indices.Append({A, B, C});
-					}
-				}
-			});
-
+				return nullptr;
+			}
 			return FGeometry::Make(Source);
 		}
 	}
@@ -246,7 +220,7 @@ namespace PCGExBox3D
 		{
 			if (const UPCGBasePointData* PointData = Cast<UPCGBasePointData>(Input.Data))
 			{
-				Points.Add({PointData});
+				Points.AddDefaulted_GetRef().Data = PointData;
 			}
 			else if (const UPCGSurfaceData* SurfaceData = Cast<UPCGSurfaceData>(Input.Data))
 			{
@@ -365,7 +339,6 @@ namespace PCGExBox3D
 
 		FPoints& PointCollider = Points.AddDefaulted_GetRef();
 		PointCollider.Data = PointData;
-		PointCollider.bUsesAssets = true;
 		PointCollider.Meshes.Init(INDEX_NONE, PointData->GetNumPoints());
 		for (int32 i = 0; i < PointCollider.Meshes.Num(); i++)
 		{
@@ -377,19 +350,18 @@ namespace PCGExBox3D
 		}
 	}
 
-	void FColliderSources::ReadMeshes(
-		FPCGExContext* InContext, const FMeshSelection& InSelection, PCGExCollections::FPickUnpacker* InUnpacker, FMeshLibrary& InOutLibrary)
+	void FColliderSources::Resolve(FPCGExContext* InContext, FCollisionResolver& InOutResolver)
 	{
 		for (FPoints& PointCollider : Points)
 		{
-			if (PointCollider.bUsesAssets)
+			if (!PointCollider.Meshes.IsEmpty())
 			{
 				continue;
 			}
 
 			if (const TSharedPtr<PCGExData::FPointIO> IO = PCGExData::NewPointIO(InContext, PointCollider.Data))
 			{
-				PointCollider.Meshes = InOutLibrary.ReadPoints(InContext, IO.ToSharedRef(), InSelection, InUnpacker, /*bInMoving=*/false);
+				PointCollider.Input = InOutResolver.Add(IO.ToSharedRef(), /*bInColliders=*/true);
 			}
 		}
 	}
@@ -453,7 +425,7 @@ namespace PCGExBox3D
 		return false;
 	}
 
-	void FColliderSources::Bake(FPCGExContext* InContext, const FColliderBakeSettings& InSettings, const FMeshLibrary& InLibrary, FColliders& OutColliders) const
+	void FColliderSources::Bake(FPCGExContext* InContext, const FColliderBakeSettings& InSettings, const FCollisionResolver& InResolver, FColliders& OutColliders) const
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FColliderSources::Bake);
 
@@ -474,38 +446,33 @@ namespace PCGExBox3D
 			const TConstPCGValueRange<FVector> BoundsMin = PointData->GetConstBoundsMinValueRange();
 			const TConstPCGValueRange<FVector> BoundsMax = PointData->GetConstBoundsMaxValueRange();
 
+			const TConstArrayView<FPointCollision> Collisions = InResolver.Get(PointCollider.Input);
+
 			OutColliders.Shapes.Reserve(OutColliders.Shapes.Num() + PointData->GetNumPoints());
 			for (int32 i = 0; i < PointData->GetNumPoints(); i++)
 			{
-				if (!PointCollider.Meshes.IsEmpty())
+				TSharedPtr<const FGeometry> Geometry;
+				EPCGExBox3DFallback PointShape = InSettings.Fallback;
+				if (Collisions.IsValidIndex(i))
 				{
-					const int32 Mesh = PointCollider.Meshes[i];
-					const FVector Scale = Transforms[i].GetScale3D();
-
-					TSharedPtr<const FGeometry> Geometry;
-					if (!PointCollider.bUsesAssets)
-					{
-						Geometry = InLibrary.Get(Mesh, Scale);
-					}
-					else if (Mesh != INDEX_NONE && FGeometry::HasVolume(Scale))
-					{
-						Geometry = AssetGeometries[Mesh];
-					}
-
-					if (Geometry)
-					{
-						OutColliders.Placements.Add({Geometry, Transforms[i]});
-						continue;
-					}
-					if (InSettings.Fallback == EPCGExBox3DFallback::Skip)
-					{
-						continue;
-					}
+					Geometry = InResolver.GetGeometry(Collisions[i].Geometry);
+					PointShape = Collisions[i].Shape;
+				}
+				else if (PointCollider.Meshes.IsValidIndex(i) && PointCollider.Meshes[i] != INDEX_NONE && FGeometry::HasVolume(Transforms[i].GetScale3D()))
+				{
+					Geometry = AssetGeometries[PointCollider.Meshes[i]];
 				}
 
-				FBoundsShape& Shape = OutColliders.Shapes.AddDefaulted_GetRef();
-				Shape.Set(Transforms[i], BoundsMin[i], BoundsMax[i]);
-				Shape.Shape = InSettings.PointShape;
+				if (Geometry)
+				{
+					OutColliders.Placements.Add({Geometry, Transforms[i]});
+				}
+				else if (PointShape != EPCGExBox3DFallback::LeaveOut)
+				{
+					FBoundsShape& Shape = OutColliders.Shapes.AddDefaulted_GetRef();
+					Shape.Set(Transforms[i], BoundsMin[i], BoundsMax[i]);
+					Shape.Shape = GetBoundsShape(PointShape);
+				}
 			}
 		}
 

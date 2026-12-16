@@ -43,17 +43,24 @@ bool FPCGExBox3DOutputDetails::Validate(FPCGExContext* InContext) const
 
 namespace PCGExBox3D
 {
-	bool UsesCollectionMap(const FPCGExBox3DBodyDetails& InBody, const FPCGExBox3DColliderDetails& InColliders)
+	void AddInputPins(TArray<FPCGPinProperties>& PinProperties, const FPCGExBox3DCollisionDetails& InCollision)
 	{
-		return InBody.CollisionSource == EPCGExBox3DCollisionSource::CollectionMap || InColliders.ColliderSource == EPCGExBox3DCollisionSource::CollectionMap;
+		if (InCollision.HasStagedSource())
+		{
+			PCGEX_PIN_PARAMS(PCGExCollections::Labels::SourceCollectionMapLabel, "Collection map information from, or merged from, Staging nodes. Covers both the points and the collider points. Needed by staged points.", Normal)
+		}
+		else
+		{
+			PCGEX_PIN_PARAMS(PCGExCollections::Labels::SourceCollectionMapLabel, "Collection map information from, or merged from, Staging nodes. Not used: no collision source is Staged.", Advanced)
+		}
+		PCGEX_PIN_SPATIALS(Labels::SourceCollidersLabel, "What the points collide with. It never moves. Points find their collision like the simulated ones. Primitives and collision data use their own collision. Surfaces are seen from above. Dynamic meshes are taken in world space, and only stop what hits their front.", Normal)
 	}
 
-	void AddInputPins(TArray<FPCGPinProperties>& PinProperties, const FPCGExBox3DBodyDetails& InBody, const FPCGExBox3DColliderDetails& InColliders)
+#if WITH_EDITOR
+	bool ChangesPins(const FName InPropertyName)
 	{
-		if (UsesCollectionMap(InBody, InColliders))
-		{
-			PCGEX_PIN_PARAMS(PCGExCollections::Labels::SourceCollectionMapLabel, "Collection map information from, or merged from, Staging nodes. Covers both the points and the collider points.", Required)
-		}
-		PCGEX_PIN_SPATIALS(Labels::SourceCollidersLabel, "What the points collide with. It never moves. Points use their bounds or their mesh. Primitives and collision data use their own collision. Surfaces are seen from above. Dynamic meshes are taken in world space, and only stop what hits their front.", Normal)
+		return InPropertyName == GET_MEMBER_NAME_CHECKED(FPCGExBox3DCollisionDetails, Sources)
+			|| InPropertyName == GET_MEMBER_NAME_CHECKED(FPCGExBox3DCollisionSource, Type);
 	}
+#endif
 }

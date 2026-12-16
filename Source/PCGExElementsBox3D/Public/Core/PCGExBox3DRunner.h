@@ -5,17 +5,12 @@
 
 #include "CoreMinimal.h"
 #include "Core/PCGExBox3DColliderSources.h"
-#include "Core/PCGExBox3DMeshLibrary.h"
+#include "Core/PCGExBox3DCollisionResolver.h"
 #include "Core/PCGExBox3DSimulation.h"
 #include "Details/PCGExBox3DDetails.h"
 
 struct FPCGContext;
 struct FPCGExContext;
-
-namespace PCGExCollections
-{
-	class FPickUnpacker;
-}
 
 namespace PCGExData
 {
@@ -51,6 +46,9 @@ namespace PCGExBox3D
 
 		/** Between any of the bodies above. */
 		TArray<FLink> Links;
+
+		/** Only needed for the output that says it. */
+		TArray<FName> CollisionSources;
 
 		/** False if a setting reads something the points do not have. The output must exist. The details must outlive this. */
 		bool Init(const FPCGExBox3DBodyDetails& InBody, const FPCGExBox3DOutputDetails& InOutputs);
@@ -91,7 +89,7 @@ namespace PCGExBox3D
 
 	/**
 	 * Everything a Box3D node does around its points: reads colliders and meshes, bakes them, and runs the simulations.
-	 * In the order of a node's life: Boot, AddAssetDependencies, CaptureMeshes, PrepareSurfaces, Start.
+	 * In the order of a node's life: Boot, AddAssetDependencies, FinishCollision, PrepareSurfaces, Start.
 	 */
 	class FRunner : public TSharedFromThis<FRunner>
 	{
@@ -99,12 +97,12 @@ namespace PCGExBox3D
 		explicit FRunner(FPCGExContext* InContext);
 
 		/** True if the preparation has to run on the game thread. */
-		static bool NeedsGameThread(const FPCGContext* InContext, const FPCGExBox3DBodyDetails& InBody, const FPCGExBox3DColliderDetails& InColliders);
+		static bool NeedsGameThread(const FPCGContext* InContext, const FPCGExBox3DCollisionDetails& InCollision, FName InPointsPin);
 
-		/** Reads the settings and the pins. InPoints are the inputs to simulate. False, with an error, if it cannot work. */
+		/** Reads the settings and the pins. InPoints are the inputs to simulate. False, with an error, if it cannot work. The details must outlive this. */
 		bool Boot(
 			const TSharedRef<PCGExData::FPointIOCollection>& InPoints,
-			const FPCGExBox3DBodyDetails& InBody,
+			const FPCGExBox3DCollisionDetails& InCollision,
 			const FPCGExBox3DColliderDetails& InColliders,
 			const FPCGExBox3DSimulationDetails& InSimulation,
 			const FPCGExBox3DOutputDetails& InOutputs,
@@ -114,7 +112,7 @@ namespace PCGExBox3D
 		void TrackLinks() { SimulationSettings.bTrackLinks = true; }
 
 		void AddAssetDependencies() const;
-		void CaptureMeshes();
+		void FinishCollision();
 
 		/** Tasks to wait on before Start. */
 		TArray<uint64> PrepareSurfaces() const;
@@ -129,21 +127,19 @@ namespace PCGExBox3D
 		/** Simulates these inputs together. */
 		void Simulate(TConstArrayView<TSharedRef<FPointBodies>> InInputs) const;
 
-		/** Gives each body the collision of its mesh, or the fallback. */
-		void ResolveMeshes(FPointBodies& InInput) const;
+		/** Gives each body its collision. */
+		void SetCollision(FPointBodies& InInput) const;
 
 		FPCGExContext* Context = nullptr;
 
 		FSimulationSettings SimulationSettings;
 		FColliderBakeSettings BakeSettings;
 		FColliderSources ColliderSources;
-		EPCGExBox3DFallback Fallback = EPCGExBox3DFallback::Bounds;
+		TUniquePtr<FCollisionResolver> Resolver;
+		bool bWriteCollisionSources = false;
 
-		TSharedPtr<PCGExCollections::FPickUnpacker> CollectionPickUnpacker;
-		FMeshLibrary MeshLibrary;
-
-		/** In the mesh library, per input then per point. An input is empty when its points use their bounds. */
-		TArray<TArray<int32>> PointMeshes;
+		/** In the resolver, per input. */
+		TArray<int32> ResolvedInputs;
 
 		/** Shared by every simulation. Written once, before they start. */
 		FColliders Colliders;

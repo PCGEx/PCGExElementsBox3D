@@ -7,6 +7,7 @@
 #include "Chaos/TriangleMeshImplicitObject.h"
 
 class UBodySetup;
+class UDynamicMesh;
 
 namespace PCGExBox3D
 {
@@ -56,11 +57,25 @@ namespace PCGExBox3D
 
 		TArray<FTriangles> Triangles;
 
-		/** Wrap Meshes in one convex hull instead of using their triangles. */
+		/** Wrap Meshes and Triangles in one convex hull each instead of using their triangles. */
 		bool bWrapMeshes = false;
 
 		/** False if the asset has no collision at all. Game thread, unless nothing else can touch the asset. */
 		PCGEXELEMENTSBOX3D_API bool Capture(const UBodySetup* InBodySetup, ECollisionPreference InPreference = ECollisionPreference::Simple);
+
+		/** Adds the triangles, moved by InOffset. False if there are none. */
+		PCGEXELEMENTSBOX3D_API bool AppendDynamicMesh(const UDynamicMesh* InMesh, const FVector& InOffset = FVector::ZeroVector);
+
+		/**
+		 * Adds everything in InOther, taken from the space of InFrom to the space of InTo, both placed in the same world. Meshes to
+		 * wrap are wrapped one by one.
+		 */
+		PCGEXELEMENTSBOX3D_API void Append(const FGeometrySource& InOther, const FTransform& InFrom = FTransform::Identity, const FTransform& InTo = FTransform::Identity);
+
+		/** Wraps each mesh in its own hull, for moving bodies. */
+		PCGEXELEMENTSBOX3D_API void WrapMeshes();
+
+		PCGEXELEMENTSBOX3D_API bool IsEmpty() const;
 	};
 
 	/** A regular grid of heights. Node (X, Y) is at Heights[Y * Num.X + X]. */

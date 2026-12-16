@@ -13,7 +13,6 @@
 #include "Data/PCGExData.h"
 #include "Data/PCGExPointIO.h"
 #include "Details/PCGExSettingsDetails.h"
-#include "Helpers/PCGExCollectionsHelpers.h"
 #include "Helpers/PCGExMetaHelpers.h"
 
 namespace PCGExBox3D
@@ -42,11 +41,7 @@ namespace PCGExBox3D
 		PCGEX_BOX3D_INIT_VALUE(LinearVelocity)
 		PCGEX_BOX3D_INIT_VALUE(AngularVelocity)
 
-		// Hidden for boxes: a leftover attribute name must not fail the node.
-		if (InBody.UsesRollingResistance())
-		{
-			PCGEX_BOX3D_INIT_VALUE(RollingResistance)
-		}
+		PCGEX_BOX3D_INIT_VALUE(RollingResistance)
 #undef PCGEX_BOX3D_INIT_VALUE
 
 		// New points next to settled ones have no reason to carry the attribute, so not having it is not an error.
@@ -84,7 +79,6 @@ namespace PCGExBox3D
 
 			FBody& Body = Bodies[Index];
 			Body.Set(Transform, BoundsMin[Index], BoundsMax[Index]);
-			Body.Shape = Details->Shape;
 			Body.Scale = Transform.GetScale3D();
 
 			Body.Density = Density->Read(Index);
@@ -94,10 +88,7 @@ namespace PCGExBox3D
 			Body.LinearVelocity = LinearVelocity->Read(Index);
 			Body.AngularVelocity = AngularVelocity->Read(Index);
 			Body.bStartAsleep = StartAsleep && StartAsleep->Read(Index);
-			if (RollingResistance)
-			{
-				Body.RollingResistance = RollingResistance->Read(Index);
-			}
+			Body.RollingResistance = RollingResistance->Read(Index);
 
 			if (InitialTransformWriter)
 			{
@@ -160,6 +151,7 @@ namespace PCGExBox3D
 			PCGEX_BOX3D_WRITE(ImpactSpeed, Body.MaxImpactSpeed)
 			PCGEX_BOX3D_WRITE(LinearVelocity, Body.EndLinearVelocity)
 			PCGEX_BOX3D_WRITE(AngularVelocity, Body.EndAngularVelocity)
+			PCGEX_BOX3D_WRITE(CollisionSource, CollisionSources.IsValidIndex(i) ? CollisionSources[i] : NAME_None)
 		)
 
 #undef PCGEX_BOX3D_WRITE
@@ -176,17 +168,15 @@ namespace PCGExBox3D
 	{
 	}
 
-	bool FRunner::NeedsGameThread(const FPCGContext* InContext, const FPCGExBox3DBodyDetails& InBody, const FPCGExBox3DColliderDetails& InColliders)
+	bool FRunner::NeedsGameThread(const FPCGContext* InContext, const FPCGExBox3DCollisionDetails& InCollision, const FName InPointsPin)
 	{
-		// The preparation reads the collision of meshes, and what is behind primitives and collision data.
-		return InBody.CollisionSource != EPCGExBox3DCollisionSource::Bounds
-			|| InColliders.ColliderSource != EPCGExBox3DCollisionSource::Bounds
+		return FCollisionResolver::NeedsGameThread(InContext, InCollision, InPointsPin, Labels::SourceCollidersLabel)
 			|| FColliderSources::NeedsGameThread(InContext, Labels::SourceCollidersLabel);
 	}
 
 	bool FRunner::Boot(
 		const TSharedRef<PCGExData::FPointIOCollection>& InPoints,
-		const FPCGExBox3DBodyDetails& InBody,
+		const FPCGExBox3DCollisionDetails& InCollision,
 		const FPCGExBox3DColliderDetails& InColliders,
 		const FPCGExBox3DSimulationDetails& InSimulation,
 		const FPCGExBox3DOutputDetails& InOutputs,
@@ -208,9 +198,8 @@ namespace PCGExBox3D
 			return false;
 		}
 
-		Fallback = InBody.Fallback;
-		BakeSettings.PointShape = InColliders.ColliderShape;
-		BakeSettings.Fallback = InBody.Fallback;
+		bWriteCollisionSources = InOutputs.bWriteCollisionSource;
+		BakeSettings.Fallback = InCollision.ColliderFallback;
 		BakeSettings.SurfaceResolution = FMath::IsFinite(InColliders.SurfaceResolution) ? InColliders.SurfaceResolution : 100;
 
 		FBox PointBounds(ForceInit);
@@ -226,54 +215,25 @@ namespace PCGExBox3D
 		ColliderSources.Gather(Context, Labels::SourceCollidersLabel);
 		ColliderSources.SetSurfaceAreas(PointBounds, FMath::IsFinite(InColliders.SurfaceMargin) ? InColliders.SurfaceMargin : 0);
 
-		if (UsesCollectionMap(InBody, InColliders))
+		Resolver = MakeUnique<FCollisionResolver>(Context, InCollision);
+		Resolver->Boot();
+		for (const TSharedPtr<PCGExData::FPointIO>& IO : InPoints->Pairs)
 		{
-			CollectionPickUnpacker = MakeShared<PCGExCollections::FPickUnpacker>();
-			CollectionPickUnpacker->UnpackPin(Context, PCGExCollections::Labels::SourceCollectionMapLabel);
-
-			if (!CollectionPickUnpacker->HasValidMapping())
-			{
-				PCGE_LOG_C(Error, GraphAndLog, Context, FTEXT("Could not rebuild a valid asset mapping from the provided map."));
-				return false;
-			}
+			ResolvedInputs.Add(Resolver->Add(IO.ToSharedRef(), /*bInColliders=*/false));
 		}
-
-		auto MakeSelection = [](const EPCGExBox3DCollisionSource Source, const FName Layer, const FName AttributeName)
-		{
-			return FMeshSelection{Source, Source == EPCGExBox3DCollisionSource::CollectionMap ? PCGExCollections::Labels::EntryIdxName(Layer) : AttributeName};
-		};
-
-		if (InBody.CollisionSource == EPCGExBox3DCollisionSource::MeshAttribute)
-		{
-			PCGEX_VALIDATE_NAME_CONSUMABLE_C(Context, InBody.AssetPathAttributeName)
-		}
-
-		if (InBody.CollisionSource != EPCGExBox3DCollisionSource::Bounds)
-		{
-			const FMeshSelection Selection = MakeSelection(InBody.CollisionSource, InBody.StagingLayer, InBody.AssetPathAttributeName);
-			for (const TSharedPtr<PCGExData::FPointIO>& IO : InPoints->Pairs)
-			{
-				PointMeshes.Add(MeshLibrary.ReadPoints(Context, IO.ToSharedRef(), Selection, CollectionPickUnpacker.Get(), /*bInMoving=*/true));
-			}
-		}
-
-		if (InColliders.ColliderSource != EPCGExBox3DCollisionSource::Bounds)
-		{
-			const FMeshSelection Selection = MakeSelection(InColliders.ColliderSource, InColliders.ColliderStagingLayer, InColliders.ColliderAssetPathAttributeName);
-			ColliderSources.ReadMeshes(Context, Selection, CollectionPickUnpacker.Get(), MeshLibrary);
-		}
+		ColliderSources.Resolve(Context, *Resolver);
 
 		return true;
 	}
 
 	void FRunner::AddAssetDependencies() const
 	{
-		MeshLibrary.AddDependencies(Context);
+		Resolver->AddDependencies();
 	}
 
-	void FRunner::CaptureMeshes()
+	void FRunner::FinishCollision()
 	{
-		MeshLibrary.Capture(Context);
+		Resolver->Finish();
 	}
 
 	TArray<uint64> FRunner::PrepareSurfaces() const
@@ -306,8 +266,8 @@ namespace PCGExBox3D
 
 	void FRunner::Bake()
 	{
-		MeshLibrary.Build();
-		ColliderSources.Bake(Context, BakeSettings, MeshLibrary, Colliders);
+		Resolver->Build();
+		ColliderSources.Bake(Context, BakeSettings, *Resolver, Colliders);
 	}
 
 	void FRunner::StartSimulations(const TSharedPtr<PCGExMT::FTaskManager>& InTaskManager, const EPCGExBox3DWorldScope InScope)
@@ -358,20 +318,38 @@ namespace PCGExBox3D
 		SimulateTasks->StartSimpleCallbacks();
 	}
 
-	void FRunner::ResolveMeshes(FPointBodies& InInput) const
+	void FRunner::SetCollision(FPointBodies& InInput) const
 	{
 		const int32 IOIndex = InInput.GetIOIndex();
-		if (!PointMeshes.IsValidIndex(IOIndex))
+		if (!ResolvedInputs.IsValidIndex(IOIndex))
 		{
 			return;
 		}
 
-		const TArray<int32>& Meshes = PointMeshes[IOIndex];
-		for (int32 i = 0; i < InInput.Bodies.Num(); i++)
+		const TConstArrayView<FPointCollision> Collisions = Resolver->Get(ResolvedInputs[IOIndex]);
+		check(Collisions.Num() == InInput.Bodies.Num());
+
+		for (int32 i = 0; i < Collisions.Num(); i++)
 		{
 			FBody& Body = InInput.Bodies[i];
-			Body.Geometry = MeshLibrary.Get(Meshes[i], Body.Scale);
-			Body.bEnabled &= Body.Geometry || Fallback != EPCGExBox3DFallback::Skip;
+			Body.Geometry = Resolver->GetGeometry(Collisions[i].Geometry);
+			Body.Shape = GetBoundsShape(Collisions[i].Shape);
+			Body.bEnabled &= Body.Geometry || Collisions[i].Shape != EPCGExBox3DFallback::LeaveOut;
+
+			// Box3D applies the resistance of either body, so a box would slow down the spheres that touch it.
+			if (!Body.Geometry && Body.Shape == EPCGExBox3DShape::Box)
+			{
+				Body.RollingResistance = 0;
+			}
+		}
+
+		if (bWriteCollisionSources)
+		{
+			InInput.CollisionSources.SetNum(Collisions.Num());
+			for (int32 i = 0; i < Collisions.Num(); i++)
+			{
+				InInput.CollisionSources[i] = Resolver->GetSourceName(Collisions[i].Source);
+			}
 		}
 	}
 
@@ -384,7 +362,7 @@ namespace PCGExBox3D
 		int32 NumLocalBodies = 0;
 		for (const TSharedRef<FPointBodies>& Input : InInputs)
 		{
-			ResolveMeshes(*Input);
+			SetCollision(*Input);
 			Groups.Add(Input->Bodies);
 			Links.Append(Input->Links);
 			NumLocalBodies += Input->Bodies.Num();

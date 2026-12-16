@@ -4,8 +4,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Core/PCGExBox3DMeshLibrary.h"
 #include "Core/PCGExBox3DSimulation.h"
+#include "Details/PCGExBox3DCollisionDetails.h"
 
 class UBodySetup;
 class UPCGBasePointData;
@@ -18,16 +18,14 @@ struct FPCGExContext;
 
 namespace PCGExBox3D
 {
+	class FCollisionResolver;
 	struct FGeometrySource;
 	enum class ECollisionPreference : uint8;
 
 	struct FColliderBakeSettings
 	{
-		/** Shape of point colliders that do not use a mesh. */
-		EPCGExBox3DShape PointShape = EPCGExBox3DShape::Box;
-
-		/** What becomes of a point collider that has no mesh, or a mesh without collision. */
-		EPCGExBox3DFallback Fallback = EPCGExBox3DFallback::Bounds;
+		/** What becomes of points of collision data that have no mesh, or a mesh without collision. */
+		EPCGExBox3DFallback Fallback = EPCGExBox3DFallback::Box;
 
 		/** Distance between two heights read from a surface. */
 		double SurfaceResolution = 100;
@@ -46,8 +44,8 @@ namespace PCGExBox3D
 		/** Sorts out the pin's data and copies what cannot be read later. Warns about data that cannot be a collider. */
 		void Gather(FPCGExContext* InContext, FName InPin);
 
-		/** Finds the mesh of each point collider. Call after Gather. */
-		void ReadMeshes(FPCGExContext* InContext, const FMeshSelection& InSelection, PCGExCollections::FPickUnpacker* InUnpacker, FMeshLibrary& InOutLibrary);
+		/** Adds the point colliders to the resolver. Call after Gather. */
+		void Resolve(FPCGExContext* InContext, FCollisionResolver& InOutResolver);
 
 		/**
 		 * Decides where each surface is read: around InPointBounds, by InMargin plus the height points can fall from, since a
@@ -61,8 +59,8 @@ namespace PCGExBox3D
 		/** True where a surface exists but was not read, so nothing stops a body there. */
 		bool IsOverUnreadSurface(const FVector& InLocation) const;
 
-		/** Any thread, once InLibrary is built. Stops early when the context is cancelled. */
-		void Bake(FPCGExContext* InContext, const FColliderBakeSettings& InSettings, const FMeshLibrary& InLibrary, FColliders& OutColliders) const;
+		/** Any thread, once InResolver is built. Stops early when the context is cancelled. */
+		void Bake(FPCGExContext* InContext, const FColliderBakeSettings& InSettings, const FCollisionResolver& InResolver, FColliders& OutColliders) const;
 
 	private:
 		/** The collision of an asset, and the primitives that use it. */
@@ -79,11 +77,11 @@ namespace PCGExBox3D
 		{
 			const UPCGBasePointData* Data = nullptr;
 
-			/** In the mesh library, per point. Empty when points use their bounds. */
-			TArray<int32> Meshes;
+			/** In the resolver. INDEX_NONE when the points come with their own collision. */
+			int32 Input = INDEX_NONE;
 
-			/** Meshes indexes Assets instead: the points come with their own collision. */
-			bool bUsesAssets = false;
+			/** In Assets, per point. Only for points that come with their own collision. */
+			TArray<int32> Meshes;
 		};
 
 		struct FSurface
