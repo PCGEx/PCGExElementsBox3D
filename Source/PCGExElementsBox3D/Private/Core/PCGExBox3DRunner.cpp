@@ -27,6 +27,11 @@ namespace PCGExBox3D
 	{
 	}
 
+	FAxes GetAxes(const FVector& InValue)
+	{
+		return {InValue.X != 0, InValue.Y != 0, InValue.Z != 0};
+	}
+
 	int32 FPointBodies::GetIOIndex() const
 	{
 		return Facade->Source->IOIndex;
@@ -43,6 +48,8 @@ namespace PCGExBox3D
 		PCGEX_BOX3D_INIT_VALUE(GravityScale)
 		PCGEX_BOX3D_INIT_VALUE(LinearVelocity)
 		PCGEX_BOX3D_INIT_VALUE(AngularVelocity)
+		PCGEX_BOX3D_INIT_VALUE(LockPosition)
+		PCGEX_BOX3D_INIT_VALUE(LockRotation)
 
 		PCGEX_BOX3D_INIT_VALUE(RollingResistance)
 #undef PCGEX_BOX3D_INIT_VALUE
@@ -90,6 +97,8 @@ namespace PCGExBox3D
 			Body.GravityScale = GravityScale->Read(Index);
 			Body.LinearVelocity = LinearVelocity->Read(Index);
 			Body.AngularVelocity = AngularVelocity->Read(Index);
+			Body.LockedPosition = GetAxes(LockPosition->Read(Index));
+			Body.LockedRotation = GetAxes(LockRotation->Read(Index));
 			Body.bStartAsleep = StartAsleep && StartAsleep->Read(Index);
 			Body.RollingResistance = RollingResistance->Read(Index);
 

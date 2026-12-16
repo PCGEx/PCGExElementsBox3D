@@ -39,6 +39,14 @@ namespace PCGExBox3D
 		PCGEXELEMENTSBOX3D_API bool IsValid() const;
 	};
 
+	/** World axes. */
+	struct FAxes
+	{
+		bool X = false;
+		bool Y = false;
+		bool Z = false;
+	};
+
 	/** A body that moves. */
 	struct FBody : FBoundsShape
 	{
@@ -59,6 +67,12 @@ namespace PCGExBox3D
 
 		/** Degrees per second, around each world axis. */
 		FVector AngularVelocity = FVector::ZeroVector;
+
+		/** The center of mass cannot move along these. */
+		FAxes LockedPosition;
+
+		/** The body cannot turn around these. */
+		FAxes LockedRotation;
 
 		/**
 		 * The body was already at rest: it stays exactly where it is, whatever holds it up, until a moving body touches it. It then
@@ -98,6 +112,9 @@ namespace PCGExBox3D
 		double MaxImpactSpeed = 0;
 
 		PCGEXELEMENTSBOX3D_API bool IsValid() const;
+
+		/** cm/s. What is left of LinearVelocity once locks and sleep are taken into account. */
+		PCGEXELEMENTSBOX3D_API FVector GetStartLinearVelocity() const;
 
 		/** Enabled and valid. */
 		bool IsSimulated() const { return bEnabled && IsValid(); }

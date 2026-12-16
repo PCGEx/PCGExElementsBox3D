@@ -106,11 +106,17 @@ namespace PCGExBox3D
 			BodyDef.userData = UserData;
 			BodyDef.position = Convert::Position(Body.Location);
 			BodyDef.rotation = Convert::Rotation(Body.Rotation.GetNormalized());
+			BodyDef.linearVelocity = Convert::Vector(Body.GetStartLinearVelocity());
 			if (!Body.bStartAsleep)
 			{
-				BodyDef.linearVelocity = Convert::Vector(Body.LinearVelocity);
 				BodyDef.angularVelocity = Convert::AngularVelocity(Body.AngularVelocity);
 			}
+			BodyDef.motionLocks.linearX = Body.LockedPosition.X;
+			BodyDef.motionLocks.linearY = Body.LockedPosition.Y;
+			BodyDef.motionLocks.linearZ = Body.LockedPosition.Z;
+			BodyDef.motionLocks.angularX = Body.LockedRotation.X;
+			BodyDef.motionLocks.angularY = Body.LockedRotation.Y;
+			BodyDef.motionLocks.angularZ = Body.LockedRotation.Z;
 			BodyDef.gravityScale = static_cast<float>(Body.GravityScale);
 			BodyDef.linearDamping = static_cast<float>(FMath::Max(InSettings.LinearDamping, 0.0));
 			BodyDef.angularDamping = static_cast<float>(FMath::Max(InSettings.AngularDamping, 0.0));
@@ -254,7 +260,7 @@ namespace PCGExBox3D
 					if (Samples.IsEmpty())
 					{
 						const FBody& Body = *Tracked[Index].Body;
-						Samples.Add({StartTime, Body.Location, Body.Rotation, Body.bStartAsleep ? 0 : Body.LinearVelocity.Size()});
+						Samples.Add({StartTime, Body.Location, Body.Rotation, Body.GetStartLinearVelocity().Size()});
 					}
 
 					const FVector Location = Convert::Position(Move.transform.p);
@@ -600,6 +606,13 @@ namespace PCGExBox3D
 			&& !Scale.ContainsNaN() && !LinearVelocity.ContainsNaN() && !AngularVelocity.ContainsNaN()
 			&& FMath::IsFinite(Density) && FMath::IsFinite(Friction) && FMath::IsFinite(Restitution)
 			&& FMath::IsFinite(RollingResistance) && FMath::IsFinite(GravityScale);
+	}
+
+	FVector FBody::GetStartLinearVelocity() const
+	{
+		return bStartAsleep
+			? FVector::ZeroVector
+			: FVector(LockedPosition.X ? 0 : LinearVelocity.X, LockedPosition.Y ? 0 : LinearVelocity.Y, LockedPosition.Z ? 0 : LinearVelocity.Z);
 	}
 
 	bool FLink::IsValid() const

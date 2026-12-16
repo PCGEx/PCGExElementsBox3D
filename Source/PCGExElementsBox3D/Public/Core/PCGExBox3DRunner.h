@@ -84,6 +84,8 @@ namespace PCGExBox3D
 		TSharedPtr<PCGExDetails::TSettingValue<double>> GravityScale;
 		TSharedPtr<PCGExDetails::TSettingValue<FVector>> LinearVelocity;
 		TSharedPtr<PCGExDetails::TSettingValue<FVector>> AngularVelocity;
+		TSharedPtr<PCGExDetails::TSettingValue<FVector>> LockPosition;
+		TSharedPtr<PCGExDetails::TSettingValue<FVector>> LockRotation;
 		TSharedPtr<PCGExDetails::TSettingValue<bool>> StartAsleep;
 
 #define PCGEX_BOX3D_DECLARE_WRITER(_NAME, _TYPE) TSharedPtr<PCGExData::TBuffer<_TYPE>> _NAME##Writer;

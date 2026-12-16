@@ -55,6 +55,14 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DBodyDetails
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Body", meta=(PCG_Overridable))
 	FPCGExInputShorthandSelectorVector AngularVelocity = FPCGExInputShorthandSelectorVector(FName("AngularVelocity"), FVector::ZeroVector);
 
+	/** World axes along which points cannot move: 0 is free, anything else is locked. It is the center of mass that is held. Lock one axis here and the two others in Lock Rotation to settle points in 2D. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Body", meta=(PCG_Overridable, ClampMin=0, ClampMax=1))
+	FPCGExInputShorthandSelectorVector LockPosition = FPCGExInputShorthandSelectorVector(FName("LockPosition"), FVector::ZeroVector);
+
+	/** World axes around which points cannot turn: 0 is free, anything else is locked. Lock X and Y to keep points upright. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Body", meta=(PCG_Overridable, ClampMin=0, ClampMax=1))
+	FPCGExInputShorthandSelectorVector LockRotation = FPCGExInputShorthandSelectorVector(FName("LockRotation"), FVector::ZeroVector);
+
 	/**
 	 * Points that already settled in a previous simulation. They stay exactly where they are until a moving point touches them, then
 	 * move again with everything they are in contact with. Inputs without the attribute start awake.
