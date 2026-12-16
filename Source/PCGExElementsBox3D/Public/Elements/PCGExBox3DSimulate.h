@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "Core/PCGExBox3DColliderSources.h"
+#include "Core/PCGExBox3DMeshLibrary.h"
 #include "Core/PCGExBox3DSimulation.h"
 #include "Core/PCGExPointsProcessor.h"
 #include "Details/PCGExInputShorthandsDetails.h"
@@ -48,9 +49,25 @@ protected:
 	//~End UPCGSettings
 
 public:
-	/** Collision shape of the points, built from their scaled bounds. */
+	/** Where the collision of the points comes from. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_NotOverridable))
+	EPCGExBox3DCollisionSource CollisionSource = EPCGExBox3DCollisionSource::Bounds;
+
+	/** Staging layer to read the staged meshes from. None is the default layer. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, AdvancedDisplay, meta=(PCG_Overridable, EditCondition="CollisionSource == EPCGExBox3DCollisionSource::CollectionMap", EditConditionHides))
+	FName StagingLayer = NAME_None;
+
+	/** Name of the attribute that holds the path of a static mesh. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, EditCondition="CollisionSource == EPCGExBox3DCollisionSource::MeshAttribute", EditConditionHides))
+	FName AssetPathAttributeName = FName("AssetPath");
+
+	/** Collision shape built from the scaled bounds of each point. With meshes, only used by points that fall back to their bounds. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable))
 	EPCGExBox3DShape Shape = EPCGExBox3DShape::Box;
+
+	/** What to do with points and point colliders that have no mesh, or a mesh without collision. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, EditCondition="CollisionSource != EPCGExBox3DCollisionSource::Bounds || ColliderSource != EPCGExBox3DCollisionSource::Bounds", EditConditionHides))
+	EPCGExBox3DFallback Fallback = EPCGExBox3DFallback::Bounds;
 
 	/** Which points can collide with each other. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable))
@@ -69,7 +86,7 @@ public:
 	FPCGExInputShorthandSelectorDouble01 Restitution = FPCGExInputShorthandSelectorDouble01(FName("Restitution"), 0.0);
 
 	/** How quickly spheres and capsules stop rolling. At 0, they can roll until the time runs out. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Body", meta=(PCG_Overridable, EditCondition="Shape != EPCGExBox3DShape::Box", EditConditionHides))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Body", meta=(PCG_Overridable, EditCondition="Shape != EPCGExBox3DShape::Box || CollisionSource != EPCGExBox3DCollisionSource::Bounds", EditConditionHides))
 	FPCGExInputShorthandSelectorDoubleAbs RollingResistance = FPCGExInputShorthandSelectorDoubleAbs(FName("RollingResistance"), 0.05);
 
 	/** Multiplies gravity for each point. Negative values fall upward. */
@@ -84,7 +101,19 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Body", meta=(PCG_Overridable))
 	FPCGExInputShorthandSelectorVector AngularVelocity = FPCGExInputShorthandSelectorVector(FName("AngularVelocity"), FVector::ZeroVector);
 
-	/** Collision shape of the points connected to the Colliders pin, built from their scaled bounds. */
+	/** Where the collision of the points connected to the Colliders pin comes from. Surfaces and primitives do not use this. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_NotOverridable))
+	EPCGExBox3DCollisionSource ColliderSource = EPCGExBox3DCollisionSource::Bounds;
+
+	/** Staging layer to read the staged meshes of the collider points from. None is the default layer. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", AdvancedDisplay, meta=(PCG_Overridable, EditCondition="ColliderSource == EPCGExBox3DCollisionSource::CollectionMap", EditConditionHides))
+	FName ColliderStagingLayer = NAME_None;
+
+	/** Name of the attribute that holds the path of a static mesh, on the collider points. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_Overridable, EditCondition="ColliderSource == EPCGExBox3DCollisionSource::MeshAttribute", EditConditionHides))
+	FName ColliderAssetPathAttributeName = FName("AssetPath");
+
+	/** Collision shape of the collider points, built from their scaled bounds. With meshes, only used by points that fall back to their bounds. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_Overridable))
 	EPCGExBox3DShape ColliderShape = EPCGExBox3DShape::Box;
 
@@ -147,6 +176,10 @@ public:
 	/** Remove points that ended up further than this from where they started. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Pruning", meta=(PCG_Overridable, EditCondition="bPruneByDistance", ClampMin=0, Units="cm"))
 	double MaxDistance = 1000;
+
+	bool UsesRollingResistance() const { return Shape != EPCGExBox3DShape::Box || CollisionSource != EPCGExBox3DCollisionSource::Bounds; }
+
+	bool UsesCollectionMap() const { return CollisionSource == EPCGExBox3DCollisionSource::CollectionMap || ColliderSource == EPCGExBox3DCollisionSource::CollectionMap; }
 
 	bool WantsPruning() const { return bPruneUnsettled || bPruneUntouched || bPruneByDistance; }
 
@@ -239,8 +272,16 @@ struct FPCGExBox3DSimulateContext final : FPCGExPointsProcessorContext
 	PCGExBox3D::FColliderBakeSettings BakeSettings;
 	PCGExBox3D::FColliderSources ColliderSources;
 
+	TSharedPtr<PCGExCollections::FPickUnpacker> CollectionPickUnpacker;
+	PCGExBox3D::FMeshLibrary MeshLibrary;
+
+	/** In the mesh library, per input then per point. An input is empty when its points use their bounds. */
+	TArray<TArray<int32>> PointMeshes;
+
 	/** Shared by every simulation. Written once, before they start. */
 	PCGExBox3D::FColliders Colliders;
+
+	virtual void RegisterAssetDependencies() override;
 
 protected:
 	PCGEX_ELEMENT_BATCH_POINT_DECL
@@ -253,6 +294,7 @@ protected:
 
 	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override;
 	virtual bool Boot(FPCGExContext* InContext) const override;
+	virtual void PostLoadAssetsDependencies(FPCGExContext* InContext) const override;
 	virtual void RequestDynamicDependencies(FPCGExContext* InContext, const UPCGExSettings* InSettings) const override;
 	virtual bool AdvanceWork(FPCGExContext* InContext, const UPCGExSettings* InSettings) const override;
 };
@@ -300,6 +342,9 @@ namespace PCGExBox3DSimulate
 		virtual void ProcessPoints(const PCGExMT::FScope& Scope) override;
 		virtual void OnPointsProcessingComplete() override;
 		virtual void Write() override;
+
+		/** Gives each body the collision of its mesh, or the fallback. Once the mesh library is built. */
+		void ResolveMeshes();
 	};
 
 	class FBatch final : public PCGExPointsMT::TBatch<FProcessor>

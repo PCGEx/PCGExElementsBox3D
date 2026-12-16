@@ -28,7 +28,7 @@ namespace PCGExBox3D
 
 #pragma region FGeometrySource
 
-	bool FGeometrySource::Capture(const UBodySetup* InBodySetup)
+	bool FGeometrySource::Capture(const UBodySetup* InBodySetup, const bool bInMoving)
 	{
 		if (!InBodySetup)
 		{
@@ -38,7 +38,9 @@ namespace PCGExBox3D
 		Meshes = InBodySetup->TriMeshGeometries;
 		Meshes.RemoveAll([](const Chaos::FTriangleMeshImplicitObjectPtr& Mesh) { return !Mesh; });
 
-		if (InBodySetup->GetCollisionTraceFlag() == CTF_UseComplexAsSimple && !Meshes.IsEmpty())
+		bWrapMeshes = bInMoving;
+
+		if (!bInMoving && InBodySetup->GetCollisionTraceFlag() == CTF_UseComplexAsSimple && !Meshes.IsEmpty())
 		{
 			return true;
 		}
@@ -108,8 +110,8 @@ namespace PCGExBox3D
 
 	namespace Geometry
 	{
-		// Box3D's limit is higher, but contacts with detailed hulls get slow.
-		constexpr int32 MaxHullVertices = 64;
+		// Box3D refuses hulls past 254 half edges. With only triangles for faces, that is 44 vertices.
+		constexpr int32 MaxHullVertices = 44;
 
 		b3MeshData* MakeMesh(const Chaos::FTriangleMeshImplicitObject& InMesh)
 		{
@@ -193,26 +195,46 @@ namespace PCGExBox3D
 
 		const TSharedPtr<FGeometry> New = MakeShareable(new FGeometry());
 
+		auto AddHull = [&New](const TArray<b3Vec3>& Points)
+		{
+			if (b3HullData* Hull = b3CreateHull(Points.GetData(), Points.Num(), Geometry::MaxHullVertices))
+			{
+				New->Hulls.Add(Hull);
+			}
+		};
+
+		TArray<b3Vec3> Converted;
 		for (const TArray<FVector>& Points : InSource.Hulls)
 		{
-			TArray<b3Vec3> Converted;
-			Converted.Reserve(Points.Num());
+			Converted.Reset(Points.Num());
 			for (const FVector& Point : Points)
 			{
 				Converted.Add(Convert::Vector(Point));
 			}
-
-			if (b3HullData* Hull = b3CreateHull(Converted.GetData(), Converted.Num(), Geometry::MaxHullVertices))
-			{
-				New->Hulls.Add(Hull);
-			}
+			AddHull(Converted);
 		}
 
-		for (const Chaos::FTriangleMeshImplicitObjectPtr& Source : InSource.Meshes)
+		if (InSource.bWrapMeshes && !InSource.Meshes.IsEmpty())
 		{
-			if (b3MeshData* Mesh = Geometry::MakeMesh(*Source))
+			Converted.Reset();
+			for (const Chaos::FTriangleMeshImplicitObjectPtr& Source : InSource.Meshes)
 			{
-				New->Meshes.Add(Mesh);
+				const auto& Particles = Source->Particles();
+				for (uint32 i = 0; i < Particles.Size(); i++)
+				{
+					Converted.Add(Convert::Vector(FVector(Particles.GetX(i))));
+				}
+			}
+			AddHull(Converted);
+		}
+		else
+		{
+			for (const Chaos::FTriangleMeshImplicitObjectPtr& Source : InSource.Meshes)
+			{
+				if (b3MeshData* Mesh = Geometry::MakeMesh(*Source))
+				{
+					New->Meshes.Add(Mesh);
+				}
 			}
 		}
 

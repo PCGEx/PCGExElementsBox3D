@@ -13,6 +13,7 @@
 #include "Core/PCGExBox3DGeometry.h"
 #include "Core/PCGExContext.h"
 #include "Data/PCGBasePointData.h"
+#include "Data/PCGExPointIO.h"
 #include "Data/PCGLandscapeData.h"
 #include "Data/PCGPrimitiveData.h"
 #include "Elements/PCGProjectionParams.h"
@@ -150,7 +151,7 @@ namespace PCGExBox3D
 		{
 			if (const UPCGBasePointData* PointData = Cast<UPCGBasePointData>(Input.Data))
 			{
-				Points.Add(PointData);
+				Points.Add({PointData});
 			}
 			else if (const UPCGSurfaceData* SurfaceData = Cast<UPCGSurfaceData>(Input.Data))
 			{
@@ -233,6 +234,18 @@ namespace PCGExBox3D
 		return true;
 	}
 
+	void FColliderSources::ReadMeshes(
+		FPCGExContext* InContext, const FMeshSelection& InSelection, PCGExCollections::FPickUnpacker* InUnpacker, FMeshLibrary& InOutLibrary)
+	{
+		for (FPoints& PointCollider : Points)
+		{
+			if (const TSharedPtr<PCGExData::FPointIO> IO = PCGExData::NewPointIO(InContext, PointCollider.Data))
+			{
+				PointCollider.Meshes = InOutLibrary.ReadPoints(InContext, IO.ToSharedRef(), InSelection, InUnpacker, /*bInMoving=*/false);
+			}
+		}
+	}
+
 	void FColliderSources::SetSurfaceAreas(const FBox& InPointBounds, const double InMargin)
 	{
 		if (!InPointBounds.IsValid || InPointBounds.ContainsNaN())
@@ -292,12 +305,13 @@ namespace PCGExBox3D
 		return false;
 	}
 
-	void FColliderSources::Bake(FPCGExContext* InContext, const FColliderBakeSettings& InSettings, FColliders& OutColliders) const
+	void FColliderSources::Bake(FPCGExContext* InContext, const FColliderBakeSettings& InSettings, const FMeshLibrary& InLibrary, FColliders& OutColliders) const
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FColliderSources::Bake);
 
-		for (const UPCGBasePointData* PointData : Points)
+		for (const FPoints& PointCollider : Points)
 		{
+			const UPCGBasePointData* PointData = PointCollider.Data;
 			const TConstPCGValueRange<FTransform> Transforms = PointData->GetConstTransformValueRange();
 			const TConstPCGValueRange<FVector> BoundsMin = PointData->GetConstBoundsMinValueRange();
 			const TConstPCGValueRange<FVector> BoundsMax = PointData->GetConstBoundsMaxValueRange();
@@ -305,6 +319,19 @@ namespace PCGExBox3D
 			OutColliders.Shapes.Reserve(OutColliders.Shapes.Num() + PointData->GetNumPoints());
 			for (int32 i = 0; i < PointData->GetNumPoints(); i++)
 			{
+				if (!PointCollider.Meshes.IsEmpty())
+				{
+					if (const TSharedPtr<const FGeometry> Geometry = InLibrary.Get(PointCollider.Meshes[i], Transforms[i].GetScale3D()))
+					{
+						OutColliders.Placements.Add({Geometry, Transforms[i]});
+						continue;
+					}
+					if (InSettings.Fallback == EPCGExBox3DFallback::Skip)
+					{
+						continue;
+					}
+				}
+
 				FBoundsShape& Shape = OutColliders.Shapes.AddDefaulted_GetRef();
 				Shape.Set(Transforms[i], BoundsMin[i], BoundsMax[i]);
 				Shape.Shape = InSettings.PointShape;

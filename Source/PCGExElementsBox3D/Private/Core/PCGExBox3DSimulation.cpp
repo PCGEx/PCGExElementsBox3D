@@ -78,8 +78,7 @@ namespace PCGExBox3D
 
 			for (const FColliders::FPlacement& Placement : InColliders.Placements)
 			{
-				// A flattened mesh has no volume left to collide with.
-				if (Placement.Geometry && Placement.Transform.IsValid() && Placement.Transform.GetScale3D().GetAbsMin() > UE_KINDA_SMALL_NUMBER)
+				if (Placement.Geometry && Placement.Transform.IsValid() && FGeometry::HasVolume(Placement.Transform.GetScale3D()))
 				{
 					BodyDef.position = Convert::Position(Placement.Transform.GetLocation());
 					BodyDef.rotation = b3MulQuat(Convert::Rotation(Placement.Transform.GetRotation()), Placement.Geometry->GetLocalRotation());
@@ -110,7 +109,16 @@ namespace PCGExBox3D
 			ShapeDef.enableHitEvents = InSettings.bTrackImpacts;
 
 			const b3BodyId BodyId = b3CreateBody(WorldId, &BodyDef);
-			AddShape(BodyId, ShapeDef, Body);
+			if (Body.Geometry && FGeometry::HasVolume(Body.Scale))
+			{
+				Body.Geometry->AddTo(BodyId, ShapeDef, Body.Scale);
+			}
+
+			// Box3D can refuse an extreme hull. Without a shape, the body would fall through everything.
+			if (b3Body_GetShapeCount(BodyId) == 0)
+			{
+				AddShape(BodyId, ShapeDef, Body);
+			}
 			return BodyId;
 		}
 
@@ -241,7 +249,7 @@ namespace PCGExBox3D
 	bool FBody::IsValid() const
 	{
 		return FBoundsShape::IsValid()
-			&& !LinearVelocity.ContainsNaN() && !AngularVelocity.ContainsNaN()
+			&& !Scale.ContainsNaN() && !LinearVelocity.ContainsNaN() && !AngularVelocity.ContainsNaN()
 			&& FMath::IsFinite(Density) && FMath::IsFinite(Friction) && FMath::IsFinite(Restitution)
 			&& FMath::IsFinite(RollingResistance) && FMath::IsFinite(GravityScale);
 	}
@@ -264,7 +272,7 @@ namespace PCGExBox3D
 			Tracked.Reserve(Tracked.Num() + Group.Num());
 			for (FBody& Body : Group)
 			{
-				if (Body.IsValid())
+				if (Body.IsSimulated())
 				{
 					Tracked.AddDefaulted_GetRef().Body = &Body;
 				}

@@ -33,11 +33,16 @@ namespace PCGExBox3D
 		TArray<FCapsule> Capsules;
 		TArray<Chaos::FTriangleMeshImplicitObjectPtr> Meshes;
 
+		/** Wrap Meshes in one convex hull instead of using their triangles. */
+		bool bWrapMeshes = false;
+
 		/**
 		 * Takes the simple collision, or the triangle mesh if there is none or if the asset uses its complex collision as
 		 * simple. False if there is neither. Game thread, unless nothing else can touch the asset.
+		 *
+		 * Box3D cannot move triangle meshes: with bInMoving, simple collision always wins, and a mesh that has none is wrapped.
 		 */
-		PCGEXELEMENTSBOX3D_API bool Capture(const UBodySetup* InBodySetup);
+		PCGEXELEMENTSBOX3D_API bool Capture(const UBodySetup* InBodySetup, bool bInMoving = false);
 	};
 
 	/** A regular grid of heights. Node (X, Y) is at Heights[Y * Num.X + X]. */

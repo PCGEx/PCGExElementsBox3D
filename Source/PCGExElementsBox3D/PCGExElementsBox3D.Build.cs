@@ -41,6 +41,7 @@ public class PCGExElementsBox3D : ModuleRules
 				"CoreUObject",
 				"Engine",
 				"PCG",
+				"PCGExCollections",
 				"PCGExCore",
 				"PCGExFoundations",
 			}

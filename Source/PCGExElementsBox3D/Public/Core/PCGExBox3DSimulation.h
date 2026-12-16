@@ -42,6 +42,15 @@ namespace PCGExBox3D
 	/** A body that moves. */
 	struct FBody : FBoundsShape
 	{
+		/** Replaces the bounds when set. Must come from FGeometrySource::Capture with bInMoving. */
+		TSharedPtr<const FGeometry> Geometry;
+
+		/** Applied to Geometry only. */
+		FVector Scale = FVector::OneVector;
+
+		/** When false, the body is left out: it stays where it is, and the others go through it. */
+		bool bEnabled = true;
+
 		/** cm/s. */
 		FVector LinearVelocity = FVector::ZeroVector;
 
@@ -76,6 +85,9 @@ namespace PCGExBox3D
 		double MaxImpactSpeed = 0;
 
 		PCGEXELEMENTSBOX3D_API bool IsValid() const;
+
+		/** Enabled and valid. */
+		bool IsSimulated() const { return bEnabled && IsValid(); }
 	};
 
 	/** Everything the bodies can hit. It never moves, and can be shared by simulations running at the same time. */
@@ -132,7 +144,7 @@ namespace PCGExBox3D
 
 	/**
 	 * Simulates all groups together in one world, then writes the final placement and the results into the bodies.
-	 * Invalid bodies are left out and unchanged. Same input in the same order gives the same result, to the bit.
+	 * Disabled and invalid bodies are left out and unchanged. Same input in the same order gives the same result, to the bit.
 	 * Any thread. IsCancelled is polled before every step; bodies are unchanged unless the result is Success.
 	 */
 	PCGEXELEMENTSBOX3D_API ESimulationResult Simulate(
