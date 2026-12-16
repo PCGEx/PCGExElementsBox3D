@@ -5,6 +5,7 @@
 
 #include "PCGExBox3DWorld.h"
 #include "Box3D/Box3DConversion.h"
+#include "Async/Fundamental/Scheduler.h"
 #include "Core/PCGExBox3DGeometry.h"
 
 namespace PCGExBox3D
@@ -198,6 +199,28 @@ namespace PCGExBox3D
 		}
 	}
 
+	int32 GetBestNumWorkers(const int32 InNumBodies, const int32 InTotalBodies)
+	{
+		// From PCGEx.Performance.Box3D.Workers on 16 cores: sharing costs more than it saves below 50 bodies, 4 workers are best
+		// up to a few hundred, 8 at 1000, and 16 still help at 4000.
+		constexpr int32 MinBodies = 50;
+		constexpr int32 MinWorkers = 4;
+		constexpr int32 MaxWorkers = 16;
+		constexpr int32 BodiesPerWorker = 125;
+
+		if (InNumBodies < MinBodies)
+		{
+			return 1;
+		}
+
+		// The thread that runs the simulation is one of Unreal's workers.
+		const double Available = FMath::Max(static_cast<int32>(LowLevelTasks::FScheduler::Get().GetNumWorkers()), 1);
+		const double Share = static_cast<double>(InNumBodies) / FMath::Max(InTotalBodies, InNumBodies);
+		const int32 Budget = FMath::Max(FMath::RoundToInt32(Available * Share), 1);
+
+		return FMath::Min(FMath::Clamp(InNumBodies / BodiesPerWorker, MinWorkers, MaxWorkers), Budget);
+	}
+
 #pragma region Bodies
 
 	void FBoundsShape::Set(const FTransform& InTransform, const FVector& InBoundsMin, const FVector& InBoundsMax)
@@ -256,11 +279,11 @@ namespace PCGExBox3D
 		b3WorldDef Def = b3DefaultWorldDef();
 		Def.gravity = Convert::Vector(InSettings.Gravity);
 		Def.hitEventThreshold = static_cast<float>(MinImpactSpeed * Convert::ToMeters);
-		Def.workerCount = 1;
+		Def.workerCount = FMath::Clamp(InSettings.NumWorkers, 1, B3_MAX_WORKERS);
 		Def.capacity.dynamicBodyCount = Def.capacity.dynamicShapeCount = Tracked.Num();
 		Def.capacity.staticBodyCount = Def.capacity.staticShapeCount = InColliders.Shapes.Num() + InColliders.Placements.Num();
 
-		const FWorld World(Def);
+		FWorld World(Def);
 		if (!World.IsValid())
 		{
 			return ESimulationResult::TooManyWorlds;
@@ -286,10 +309,7 @@ namespace PCGExBox3D
 				return ESimulationResult::Cancelled;
 			}
 
-			{
-				TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::Step);
-				b3World_Step(World.GetId(), TimeStep, SubSteps);
-			}
+			World.Step(TimeStep, SubSteps);
 
 			if (InSettings.bTrackContacts || InSettings.bTrackImpacts)
 			{

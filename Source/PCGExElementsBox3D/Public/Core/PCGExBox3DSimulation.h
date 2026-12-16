@@ -112,7 +112,16 @@ namespace PCGExBox3D
 
 		bool bTrackContacts = false;
 		bool bTrackImpacts = false;
+
+		/** Threads that can work on the simulation at the same time, the calling one included. Never changes the result. */
+		int32 NumWorkers = 1;
 	};
+
+	/**
+	 * How many workers a simulation of InNumBodies is worth, when simulations running at the same time have InTotalBodies
+	 * between them. Small simulations get slower with too many.
+	 */
+	PCGEXELEMENTSBOX3D_API int32 GetBestNumWorkers(int32 InNumBodies, int32 InTotalBodies);
 
 	enum class ESimulationResult : uint8
 	{

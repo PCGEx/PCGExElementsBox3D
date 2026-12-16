@@ -315,6 +315,9 @@ namespace PCGExBox3DSimulate
 	protected:
 		void StartSimulations();
 
+		/** In every simulation together. Simulations share the threads according to it. */
+		int32 NumBodies = 0;
+
 		/** Simulates these processors together. */
 		void Simulate(TConstArrayView<int32> ProcessorIndices);
 	};

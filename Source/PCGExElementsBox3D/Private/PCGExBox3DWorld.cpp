@@ -30,10 +30,20 @@ namespace PCGExBox3D
 
 	FWorld::FWorld(const b3WorldDef& InDef)
 	{
+		b3WorldDef Def = InDef;
+		if (Def.workerCount > 1)
+		{
+			// Box3D keeps pointers into this array during a step.
+			Tasks.Reserve(B3_MAX_TASKS);
+			Def.enqueueTask = &FWorld::EnqueueTask;
+			Def.finishTask = &FWorld::FinishTask;
+			Def.userTaskContext = this;
+		}
+
 		FScopeLock Lock(&WorldRegistry::GetLock());
 
 		// Box3D asserts when its table is full, instead of failing.
-		Id = b3GetWorldCount() < B3_MAX_WORLDS ? b3CreateWorld(&InDef) : b3_nullWorldId;
+		Id = b3GetWorldCount() < B3_MAX_WORLDS ? b3CreateWorld(&Def) : b3_nullWorldId;
 	}
 
 	FWorld::~FWorld()
@@ -43,5 +53,39 @@ namespace PCGExBox3D
 			FScopeLock Lock(&WorldRegistry::GetLock());
 			b3DestroyWorld(Id);
 		}
+	}
+
+	void FWorld::Step(const float TimeStep, const int32 SubSteps)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::Step);
+
+		// A step finishes every task it starts.
+		Tasks.Reset();
+		b3World_Step(Id, TimeStep, SubSteps);
+	}
+
+	void* FWorld::EnqueueTask(b3TaskCallback* Task, void* TaskContext, void* UserContext, const char* Name)
+	{
+		FWorld* World = static_cast<FWorld*>(UserContext);
+
+		if (World->Tasks.Num() == World->Tasks.Max())
+		{
+			Task(TaskContext);
+			return nullptr;
+		}
+
+		// Not for threads that are busy-waiting on something else: they would be stuck here until the solver is done.
+		return &World->Tasks.Add_GetRef(UE::Tasks::Launch(
+			TEXT("PCGExBox3D"),
+			[Task, TaskContext] { Task(TaskContext); },
+			UE::Tasks::ETaskPriority::Inherit,
+			UE::Tasks::EExtendedTaskPriority::None,
+			UE::Tasks::ETaskFlags::DoNotRunInsideBusyWait));
+	}
+
+	void FWorld::FinishTask(void* UserTask, void* UserContext)
+	{
+		// Runs the task right here if no thread has started it yet.
+		static_cast<UE::Tasks::FTask*>(UserTask)->Wait();
 	}
 }

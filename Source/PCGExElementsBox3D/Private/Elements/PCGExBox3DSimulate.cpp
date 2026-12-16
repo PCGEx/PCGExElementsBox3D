@@ -3,6 +3,7 @@
 
 #include "Elements/PCGExBox3DSimulate.h"
 
+#include "PCGExLog.h"
 #include "PCGModule.h"
 #include "Data/PCGExData.h"
 #include "Data/PCGExPointIO.h"
@@ -364,6 +365,12 @@ namespace PCGExBox3DSimulate
 			return;
 		}
 
+		NumBodies = 0;
+		for (const int32 ProcessorIndex : ValidProcessors)
+		{
+			NumBodies += GetProcessorRef<FProcessor>(ProcessorIndex)->Bodies.Num();
+		}
+
 		PCGEX_ASYNC_GROUP_CHKD_VOID(TaskManager, SimulateTasks)
 
 		if (Settings->WorldScope == EPCGExBox3DWorldScope::Shared)
@@ -402,8 +409,18 @@ namespace PCGExBox3DSimulate
 			Groups.Add(GetProcessorRef<FProcessor>(ProcessorIndex)->Bodies);
 		}
 
+		int32 NumLocalBodies = 0;
+		for (const TArrayView<PCGExBox3D::FBody>& Group : Groups)
+		{
+			NumLocalBodies += Group.Num();
+		}
+
+		PCGExBox3D::FSimulationSettings SimulationSettings = Context->SimulationSettings;
+		SimulationSettings.NumWorkers = PCGExBox3D::GetBestNumWorkers(NumLocalBodies, NumBodies);
+
+		const double StartTime = FPlatformTime::Seconds();
 		const PCGExBox3D::ESimulationResult Result = PCGExBox3D::Simulate(
-			Context->SimulationSettings, Groups, Context->Colliders,
+			SimulationSettings, Groups, Context->Colliders,
 			[Context]() { return Context->IsWorkCancelled(); });
 
 		if (Result == PCGExBox3D::ESimulationResult::TooManyWorlds)
@@ -415,6 +432,10 @@ namespace PCGExBox3DSimulate
 		{
 			return;
 		}
+
+		UE_LOG(
+			LogPCGEx, Verbose, TEXT("Box3D : Simulate : %d points on %d threads in %.1f ms."),
+			NumLocalBodies, SimulationSettings.NumWorkers, (FPlatformTime::Seconds() - StartTime) * 1000);
 
 		int32 NumEscaped = 0;
 		for (const TArrayView<PCGExBox3D::FBody>& Group : Groups)

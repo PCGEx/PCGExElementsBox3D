@@ -30,7 +30,7 @@ namespace PCGExBox3D
 
 		FallingRagdollData Data;
 		{
-			const FWorld World(Def);
+			FWorld World(Def);
 			if (!World.IsValid())
 			{
 				return Result;
@@ -39,7 +39,7 @@ namespace PCGExBox3D
 			Data = CreateFallingRagdolls(World.GetId());
 			for (int32 Step = 0; Step < 500; ++Step)
 			{
-				b3World_Step(World.GetId(), 1.0f / 60.0f, 4);
+				World.Step(1.0f / 60.0f, 4);
 				if (UpdateFallingRagdolls(World.GetId(), &Data))
 				{
 					Result.SleepStep = Data.sleepStep;
