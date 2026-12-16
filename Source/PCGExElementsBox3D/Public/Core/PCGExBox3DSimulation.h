@@ -51,6 +51,9 @@ namespace PCGExBox3D
 		/** When false, the body is left out: it stays where it is, and the others go through it. */
 		bool bEnabled = true;
 
+		/** The body never moves. Others collide with it, and links can hang from it. */
+		bool bFixed = false;
+
 		/** cm/s. */
 		FVector LinearVelocity = FVector::ZeroVector;
 
@@ -98,6 +101,42 @@ namespace PCGExBox3D
 
 		/** Enabled and valid. */
 		bool IsSimulated() const { return bEnabled && IsValid(); }
+	};
+
+	enum class ELinkType : uint8
+	{
+		/** The bodies can get closer, never further apart than Length. */
+		Rope,
+
+		/** The bodies stay at Length from each other. */
+		Rod,
+
+		/** Pulls and pushes the bodies towards Length. */
+		Spring,
+	};
+
+	/** Holds the locations of two bodies together. Both bodies stay free to rotate. */
+	struct FLink
+	{
+		/** In the groups given to Simulate. */
+		FBody* A = nullptr;
+		FBody* B = nullptr;
+
+		ELinkType Type = ELinkType::Rope;
+
+		/** In centimeters. */
+		double Length = 100;
+
+		/** Springs only. How many times per second the bodies would bounce. */
+		double Stiffness = 2;
+
+		/** Springs only. 0 bounces forever, 1 comes back without bouncing. */
+		double Damping = 0.5;
+
+		/** Whether the two bodies collide with each other. */
+		bool bCollide = false;
+
+		PCGEXELEMENTSBOX3D_API bool IsValid() const;
 	};
 
 	/** Everything the bodies can hit. It never moves, and can be shared by simulations running at the same time. */
@@ -154,12 +193,13 @@ namespace PCGExBox3D
 
 	/**
 	 * Simulates all groups together in one world, then writes the final placement and the results into the bodies.
-	 * Disabled and invalid bodies are left out and unchanged. Same input in the same order gives the same result, to the bit.
+	 * Disabled and invalid bodies are left out and unchanged, and so are links that are invalid or attached to them. Same input in the same order gives the same result, to the bit.
 	 * Any thread. IsCancelled is polled before every step; bodies are unchanged unless the result is Success.
 	 */
 	PCGEXELEMENTSBOX3D_API ESimulationResult Simulate(
 		const FSimulationSettings& InSettings,
 		TConstArrayView<TArrayView<FBody>> Groups,
 		const FColliders& InColliders,
-		TFunctionRef<bool()> IsCancelled);
+		TFunctionRef<bool()> IsCancelled,
+		TConstArrayView<FLink> InLinks = {});
 }

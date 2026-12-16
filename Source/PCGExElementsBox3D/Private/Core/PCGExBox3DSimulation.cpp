@@ -15,6 +15,12 @@ namespace PCGExBox3D
 		// A moving body needs some mass.
 		constexpr double MinDensity = 0.01;
 
+		// Box3D needs some distance between the ends of a link, in centimeters.
+		constexpr double MinLinkLength = 0.01;
+
+		// In Hertz. Out of reach: the sub step rate is what limits it.
+		constexpr float MaxLinkStiffness = 100000;
+
 		// Slower impacts are not reported, in cm/s.
 		constexpr double MinImpactSpeed = 10;
 
@@ -90,7 +96,7 @@ namespace PCGExBox3D
 		b3BodyId AddBody(const b3WorldId WorldId, const FBody& Body, const FSimulationSettings& InSettings, void* UserData)
 		{
 			b3BodyDef BodyDef = b3DefaultBodyDef();
-			BodyDef.type = b3_dynamicBody;
+			BodyDef.type = Body.bFixed ? b3_staticBody : b3_dynamicBody;
 			BodyDef.userData = UserData;
 			BodyDef.position = Convert::Position(Body.Location);
 			BodyDef.rotation = Convert::Rotation(Body.Rotation.GetNormalized());
@@ -188,27 +194,115 @@ namespace PCGExBox3D
 			}
 		}
 
-		/**
-		 * Adds the bodies that start asleep. Box3D can create bodies asleep, but such bodies know nothing of each other: they are
-		 * added awake instead, and put to sleep once in contact, so that they wake up together and know what they rest on.
-		 */
-		void AddSleepingBodies(FWorld& World, TArray<FTracked>& Tracked, const FSimulationSettings& InSettings)
+		void AddLink(const b3WorldId WorldId, const FLink& InLink, const b3BodyId A, const b3BodyId B)
 		{
-			bool bAny = false;
-			for (FTracked& Body : Tracked)
+			b3DistanceJointDef Def = b3DefaultDistanceJointDef();
+			Def.base.bodyIdA = A;
+			Def.base.bodyIdB = B;
+			Def.base.collideConnected = InLink.bCollide;
+			// Box3D lowers this to a quarter of the sub step rate, so more sub steps make links stretch less.
+			Def.base.constraintHertz = MaxLinkStiffness;
+			Def.length = static_cast<float>(FMath::Max(InLink.Length, MinLinkLength) * Convert::ToMeters);
+
+			switch (InLink.Type)
 			{
-				if (Body.Body->bStartAsleep)
+			case ELinkType::Rod:
+				break;
+
+			case ELinkType::Spring:
+				Def.enableSpring = true;
+				Def.hertz = static_cast<float>(FMath::Max(InLink.Stiffness, 0.0));
+				Def.dampingRatio = static_cast<float>(FMath::Max(InLink.Damping, 0.0));
+				break;
+
+			default:
+				ensureMsgf(false, TEXT("Unknown Box3D link, using a rope."));
+				[[fallthrough]];
+			case ELinkType::Rope:
+				// Box3D ignores the limits of a joint that is not a spring. This one has no strength of its own.
+				Def.enableSpring = true;
+				Def.hertz = 0;
+				Def.enableLimit = true;
+				Def.minLength = 0;
+				Def.maxLength = Def.length;
+				break;
+			}
+
+			b3CreateDistanceJoint(WorldId, &Def);
+		}
+
+		/** Adds the links whose two bodies are in the world, once each. */
+		struct FLinker
+		{
+			TConstArrayView<FLink> Links;
+			TMap<const FBody*, const FTracked*> Bodies;
+			TBitArray<> Added;
+
+			FLinker(const TConstArrayView<FLink> InLinks, const TArray<FTracked>& Tracked)
+				: Links(InLinks), Added(false, InLinks.Num())
+			{
+				if (!Links.IsEmpty())
 				{
-					Body.Id = AddBody(World.GetId(), *Body.Body, InSettings, &Body);
-					Body.SettleTime = 0;
-					bAny = true;
+					Bodies.Reserve(Tracked.Num());
+					for (const FTracked& Body : Tracked)
+					{
+						Bodies.Add(Body.Body, &Body);
+					}
 				}
 			}
 
-			if (!bAny)
+			void Add(const b3WorldId WorldId)
+			{
+				for (int32 i = 0; i < Links.Num(); i++)
+				{
+					if (Added[i] || !Links[i].IsValid())
+					{
+						continue;
+					}
+
+					const FTracked* const* A = Bodies.Find(Links[i].A);
+					const FTracked* const* B = Bodies.Find(Links[i].B);
+					if (A && B && B3_IS_NON_NULL((*A)->Id) && B3_IS_NON_NULL((*B)->Id))
+					{
+						Added[i] = true;
+						if (!(Links[i].A->bFixed && Links[i].B->bFixed))
+						{
+							AddLink(WorldId, Links[i], (*A)->Id, (*B)->Id);
+						}
+					}
+				}
+			}
+		};
+
+		bool StartsAtRest(const FBody& Body)
+		{
+			return Body.bFixed || Body.bStartAsleep;
+		}
+
+		/**
+		 * Adds the bodies that are fixed or start asleep. Box3D can create bodies asleep, but such bodies know nothing of each
+		 * other: they are added awake instead, and put to sleep once in contact, so that they wake up together and know what they
+		 * rest on.
+		 */
+		void AddBodiesAtRest(FWorld& World, TArray<FTracked>& Tracked, FLinker& Linker, const FSimulationSettings& InSettings)
+		{
+			bool bAnyAsleep = false;
+			for (FTracked& Body : Tracked)
+			{
+				if (StartsAtRest(*Body.Body))
+				{
+					Body.Id = AddBody(World.GetId(), *Body.Body, InSettings, &Body);
+					Body.SettleTime = 0;
+					bAnyAsleep |= !Body.Body->bFixed;
+				}
+			}
+
+			if (!bAnyAsleep)
 			{
 				return;
 			}
+
+			Linker.Add(World.GetId());
 
 			// Without any time to spend, a step finds the contacts and moves nothing.
 			World.Step(0, 1);
@@ -216,7 +310,7 @@ namespace PCGExBox3D
 
 			for (const FTracked& Body : Tracked)
 			{
-				if (Body.Body->bStartAsleep)
+				if (Body.Body->bStartAsleep && !Body.Body->bFixed)
 				{
 					b3Body_SetAwake(Body.Id, false);
 				}
@@ -295,13 +389,19 @@ namespace PCGExBox3D
 			&& FMath::IsFinite(RollingResistance) && FMath::IsFinite(GravityScale);
 	}
 
+	bool FLink::IsValid() const
+	{
+		return A && B && A != B && FMath::IsFinite(Length) && FMath::IsFinite(Stiffness) && FMath::IsFinite(Damping);
+	}
+
 #pragma endregion
 
 	ESimulationResult Simulate(
 		const FSimulationSettings& InSettings,
 		const TConstArrayView<TArrayView<FBody>> Groups,
 		const FColliders& InColliders,
-		const TFunctionRef<bool()> IsCancelled)
+		const TFunctionRef<bool()> IsCancelled,
+		const TConstArrayView<FLink> InLinks)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::Simulate);
 
@@ -341,14 +441,16 @@ namespace PCGExBox3D
 		AddColliders(World.GetId(), InColliders);
 
 		// Tracked must not grow from here: the bodies point into it.
-		AddSleepingBodies(World, Tracked, InSettings);
+		FLinker Linker(InLinks, Tracked);
+		AddBodiesAtRest(World, Tracked, Linker, InSettings);
 		for (FTracked& Body : Tracked)
 		{
-			if (!Body.Body->bStartAsleep)
+			if (!StartsAtRest(*Body.Body))
 			{
 				Body.Id = AddBody(World.GetId(), *Body.Body, InSettings, &Body);
 			}
 		}
+		Linker.Add(World.GetId());
 
 		const int32 StepsPerSecond = FMath::Max(InSettings.StepsPerSecond, 1);
 		const float TimeStep = 1.0f / static_cast<float>(StepsPerSecond);

@@ -43,7 +43,9 @@ public class PCGExElementsBox3D : ModuleRules
 				"PCG",
 				"PCGExCollections",
 				"PCGExCore",
+				"PCGExFilters",
 				"PCGExFoundations",
+				"PCGExGraphs",
 			}
 		);
 
