@@ -67,11 +67,11 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))
 	FPCGExBox3DSimulationDetails Simulation;
 
-	/** Remove points that were still moving when the simulation ended. */
+	/** Remove points that were still moving when the simulation ended. Points that were left out of it stay. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Pruning", meta=(PCG_Overridable))
 	bool bPruneUnsettled = false;
 
-	/** Remove points that never touched a collider or another point. */
+	/** Remove points that never touched a collider or another point. Points that were left out of the simulation stay. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Pruning", meta=(PCG_Overridable))
 	bool bPruneUntouched = false;
 

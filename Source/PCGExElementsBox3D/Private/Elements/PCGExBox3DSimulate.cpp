@@ -143,9 +143,11 @@ namespace PCGExBox3DSimulate
 		for (int32 i = 0; i < Keep.Num(); i++)
 		{
 			const PCGExBox3D::FBody& Body = PointBodies->Bodies[i];
-			Keep[i] = !(Settings->bPruneUnsettled && !Body.bSettled)
-				&& !(Settings->bPruneUntouched && !Body.bTouchedCollider && !Body.bTouchedBody)
-				&& !(Settings->bPruneByDistance && Distances[i] > Settings->MaxDistance);
+			// Nothing can be said about what was left out of the simulation.
+			Keep[i] = !Body.IsSimulated() || Body.bRefused
+				|| (!(Settings->bPruneUnsettled && !Body.bSettled)
+					&& !(Settings->bPruneUntouched && !Body.bTouchedCollider && !Body.bTouchedBody)
+					&& !(Settings->bPruneByDistance && Distances[i] > Settings->MaxDistance));
 		}
 
 		Context->Runner->WriteTrajectories(*PointBodies, Keep);
