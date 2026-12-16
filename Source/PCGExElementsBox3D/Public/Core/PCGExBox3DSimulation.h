@@ -204,6 +204,9 @@ namespace PCGExBox3D
 
 		bool bStopWhenSettled = true;
 
+		/** cm/s. Bodies come to rest when everything they are in contact or linked with stays slower than this for half a second. */
+		double RestSpeed = 5;
+
 		bool bTrackContacts = false;
 		bool bTrackImpacts = false;
 

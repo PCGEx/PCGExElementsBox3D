@@ -111,6 +111,7 @@ namespace PCGExBox3D
 			BodyDef.gravityScale = static_cast<float>(Body.GravityScale);
 			BodyDef.linearDamping = static_cast<float>(FMath::Max(InSettings.LinearDamping, 0.0));
 			BodyDef.angularDamping = static_cast<float>(FMath::Max(InSettings.AngularDamping, 0.0));
+			BodyDef.sleepThreshold = static_cast<float>(FMath::Max(InSettings.RestSpeed, 0.0) * Convert::ToMeters);
 
 			b3ShapeDef ShapeDef = b3DefaultShapeDef();
 			ShapeDef.density = static_cast<float>(FMath::Max(Body.Density, MinDensity));
