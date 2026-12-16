@@ -1,0 +1,318 @@
+// Copyright 2026 Timothé Lapetite and contributors
+// Released under the MIT license https://opensource.org/license/MIT/
+
+#include "Core/PCGExBox3DGeometry.h"
+
+#include "Box3D/Box3DConversion.h"
+#include "PhysicsEngine/BodySetup.h"
+
+namespace PCGExBox3D
+{
+	void AddSphere(const b3BodyId BodyId, const b3ShapeDef& Def, const FVector& Center, const double Radius)
+	{
+		const b3Sphere Sphere{Convert::Vector(Center), static_cast<float>(FMath::Max(Radius, MinHalfSize) * Convert::ToMeters)};
+		b3CreateSphereShape(BodyId, &Def, &Sphere);
+	}
+
+	void AddCapsule(const b3BodyId BodyId, const b3ShapeDef& Def, const FVector& A, const FVector& B, const double Radius)
+	{
+		if (FVector::Dist(A, B) <= MinHalfSize * 2)
+		{
+			AddSphere(BodyId, Def, (A + B) * 0.5, Radius + FVector::Dist(A, B) * 0.5);
+			return;
+		}
+
+		const b3Capsule Capsule{Convert::Vector(A), Convert::Vector(B), static_cast<float>(FMath::Max(Radius, MinHalfSize) * Convert::ToMeters)};
+		b3CreateCapsuleShape(BodyId, &Def, &Capsule);
+	}
+
+#pragma region FGeometrySource
+
+	bool FGeometrySource::Capture(const UBodySetup* InBodySetup)
+	{
+		if (!InBodySetup)
+		{
+			return false;
+		}
+
+		Meshes = InBodySetup->TriMeshGeometries;
+		Meshes.RemoveAll([](const Chaos::FTriangleMeshImplicitObjectPtr& Mesh) { return !Mesh; });
+
+		if (InBodySetup->GetCollisionTraceFlag() == CTF_UseComplexAsSimple && !Meshes.IsEmpty())
+		{
+			return true;
+		}
+
+		const FKAggregateGeom& Geometry = InBodySetup->AggGeom;
+
+		for (const FKConvexElem& Convex : Geometry.ConvexElems)
+		{
+			if (Convex.VertexData.Num() >= 4)
+			{
+				const FTransform Transform = Convex.GetTransform();
+				TArray<FVector>& Points = Hulls.AddDefaulted_GetRef();
+				Points.Reserve(Convex.VertexData.Num());
+				for (const FVector& Vertex : Convex.VertexData)
+				{
+					Points.Add(Transform.TransformPosition(Vertex));
+				}
+			}
+		}
+
+		for (const FKBoxElem& Box : Geometry.BoxElems)
+		{
+			const FTransform Transform = Box.GetTransform();
+			TArray<FVector>& Points = Hulls.AddDefaulted_GetRef();
+			Points.Reserve(8);
+			for (int32 Corner = 0; Corner < 8; Corner++)
+			{
+				Points.Add(Transform.TransformPosition(FVector(
+					(Corner & 1 ? 0.5 : -0.5) * Box.X,
+					(Corner & 2 ? 0.5 : -0.5) * Box.Y,
+					(Corner & 4 ? 0.5 : -0.5) * Box.Z)));
+			}
+		}
+
+		for (const FKSphereElem& Sphere : Geometry.SphereElems)
+		{
+			Spheres.Add({Sphere.Center, Sphere.Radius});
+		}
+
+		for (const FKSphylElem& Sphyl : Geometry.SphylElems)
+		{
+			const FTransform Transform = Sphyl.GetTransform();
+			const FVector End(0, 0, Sphyl.Length * 0.5);
+			Capsules.Add({Transform.TransformPosition(-End), Transform.TransformPosition(End), Sphyl.Radius});
+		}
+
+		// Box3D has no tapered capsule. The larger end keeps bodies out of it.
+		for (const FKTaperedCapsuleElem& Tapered : Geometry.TaperedCapsuleElems)
+		{
+			const FTransform Transform = Tapered.GetTransform();
+			const FVector End(0, 0, Tapered.Length * 0.5);
+			Capsules.Add({Transform.TransformPosition(-End), Transform.TransformPosition(End), FMath::Max(Tapered.Radius0, Tapered.Radius1)});
+		}
+
+		if (!Hulls.IsEmpty() || !Spheres.IsEmpty() || !Capsules.IsEmpty())
+		{
+			Meshes.Reset();
+			return true;
+		}
+
+		return !Meshes.IsEmpty();
+	}
+
+#pragma endregion
+
+#pragma region FGeometry
+
+	namespace Geometry
+	{
+		// Box3D's limit is higher, but contacts with detailed hulls get slow.
+		constexpr int32 MaxHullVertices = 64;
+
+		b3MeshData* MakeMesh(const Chaos::FTriangleMeshImplicitObject& InMesh)
+		{
+			const auto& Particles = InMesh.Particles();
+			const int32 NumVertices = static_cast<int32>(Particles.Size());
+
+			TArray<b3Vec3> Vertices;
+			Vertices.Reserve(NumVertices);
+			for (int32 i = 0; i < NumVertices; i++)
+			{
+				Vertices.Add(Convert::Vector(FVector(Particles.GetX(i))));
+			}
+
+			// Box3D only collides with the front of a triangle, and mirroring Y turns triangles over: flip them back.
+			TArray<int32> Indices;
+			auto AddTriangles = [&Indices](const auto& Triangles)
+			{
+				Indices.Reserve(Triangles.Num() * 3);
+				for (const auto& Triangle : Triangles)
+				{
+					Indices.Add(static_cast<int32>(Triangle[0]));
+					Indices.Add(static_cast<int32>(Triangle[2]));
+					Indices.Add(static_cast<int32>(Triangle[1]));
+				}
+			};
+
+			if (InMesh.Elements().RequiresLargeIndices())
+			{
+				AddTriangles(InMesh.Elements().GetLargeIndexBuffer());
+			}
+			else
+			{
+				AddTriangles(InMesh.Elements().GetSmallIndexBuffer());
+			}
+
+			b3MeshDef Def = {};
+			Def.vertices = Vertices.GetData();
+			Def.vertexCount = Vertices.Num();
+			Def.indices = Indices.GetData();
+			Def.triangleCount = Indices.Num() / 3;
+			// Without adjacency, bodies catch on the edges between triangles.
+			Def.identifyEdges = true;
+			return b3CreateMesh(&Def, nullptr, 0);
+		}
+	}
+
+	FGeometry::~FGeometry()
+	{
+		for (b3HullData* Hull : Hulls)
+		{
+			b3DestroyHull(Hull);
+		}
+		for (b3MeshData* Mesh : Meshes)
+		{
+			b3DestroyMesh(Mesh);
+		}
+		if (HeightField)
+		{
+			b3DestroyHeightField(HeightField);
+		}
+	}
+
+	bool FGeometry::IsEmpty() const
+	{
+		return Hulls.IsEmpty() && Spheres.IsEmpty() && Capsules.IsEmpty() && Meshes.IsEmpty() && !HeightField;
+	}
+
+	TSharedPtr<const FGeometry> MakeGeometry(const FGeometrySource& InSource)
+	{
+		return FGeometry::Make(InSource);
+	}
+
+	TSharedPtr<const FGeometry> MakeGeometry(const FHeightGrid& InGrid)
+	{
+		return FGeometry::Make(InGrid);
+	}
+
+	TSharedPtr<const FGeometry> FGeometry::Make(const FGeometrySource& InSource)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FGeometry::MakeFromSource);
+
+		const TSharedPtr<FGeometry> New = MakeShareable(new FGeometry());
+
+		for (const TArray<FVector>& Points : InSource.Hulls)
+		{
+			TArray<b3Vec3> Converted;
+			Converted.Reserve(Points.Num());
+			for (const FVector& Point : Points)
+			{
+				Converted.Add(Convert::Vector(Point));
+			}
+
+			if (b3HullData* Hull = b3CreateHull(Converted.GetData(), Converted.Num(), Geometry::MaxHullVertices))
+			{
+				New->Hulls.Add(Hull);
+			}
+		}
+
+		for (const Chaos::FTriangleMeshImplicitObjectPtr& Source : InSource.Meshes)
+		{
+			if (b3MeshData* Mesh = Geometry::MakeMesh(*Source))
+			{
+				New->Meshes.Add(Mesh);
+			}
+		}
+
+		New->Spheres = InSource.Spheres;
+		New->Capsules = InSource.Capsules;
+
+		return New->IsEmpty() ? nullptr : New;
+	}
+
+	TSharedPtr<const FGeometry> FGeometry::Make(const FHeightGrid& InGrid)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FGeometry::MakeFromGrid);
+
+		const int32 NumNodes = InGrid.Num.X * InGrid.Num.Y;
+		if (InGrid.Num.X < 2 || InGrid.Num.Y < 2 || InGrid.Heights.Num() != NumNodes || InGrid.Valid.Num() != NumNodes)
+		{
+			return nullptr;
+		}
+
+		float Min = MAX_flt;
+		float Max = -MAX_flt;
+		TArray<float> Heights;
+		Heights.SetNumZeroed(NumNodes);
+		for (int32 i = 0; i < NumNodes; i++)
+		{
+			if (InGrid.Valid[i])
+			{
+				Heights[i] = static_cast<float>(InGrid.Heights[i] * Convert::ToMeters);
+				Min = FMath::Min(Min, Heights[i]);
+				Max = FMath::Max(Max, Heights[i]);
+			}
+		}
+
+		bool bAnyCell = false;
+		TArray<uint8> Materials;
+		Materials.Reserve((InGrid.Num.X - 1) * (InGrid.Num.Y - 1));
+		for (int32 Y = 0; Y < InGrid.Num.Y - 1; Y++)
+		{
+			for (int32 X = 0; X < InGrid.Num.X - 1; X++)
+			{
+				const int32 Node = Y * InGrid.Num.X + X;
+				const bool bComplete = InGrid.Valid[Node] && InGrid.Valid[Node + 1] && InGrid.Valid[Node + InGrid.Num.X] && InGrid.Valid[Node + InGrid.Num.X + 1];
+				Materials.Add(bComplete ? 0 : B3_HEIGHT_FIELD_HOLE);
+				bAnyCell |= bComplete;
+			}
+		}
+
+		if (!bAnyCell)
+		{
+			return nullptr;
+		}
+
+		// Box3D spreads the grid over local X and Z, with heights along Y. GetLocalRotation stands it up.
+		b3HeightFieldDef Def = {};
+		Def.heights = Heights.GetData();
+		Def.materialIndices = Materials.GetData();
+		Def.scale = b3Vec3{static_cast<float>(InGrid.Step.X * Convert::ToMeters), 1.0f, static_cast<float>(InGrid.Step.Y * Convert::ToMeters)};
+		Def.countX = InGrid.Num.X;
+		Def.countZ = InGrid.Num.Y;
+		Def.globalMinimumHeight = Min;
+		Def.globalMaximumHeight = Max;
+
+		const TSharedPtr<FGeometry> New = MakeShareable(new FGeometry());
+		New->HeightField = b3CreateHeightField(&Def);
+		return New;
+	}
+
+	b3Quat FGeometry::GetLocalRotation() const
+	{
+		// Quarter turn around X: the field's Y becomes up, and its Z becomes Unreal's Y once mirrored.
+		return HeightField ? b3Quat{{UE_INV_SQRT_2, 0.0f, 0.0f}, UE_INV_SQRT_2} : b3Quat_identity;
+	}
+
+	void FGeometry::AddTo(const b3BodyId BodyId, const b3ShapeDef& Def, const FVector& Scale) const
+	{
+		// Axes keep their scale through the Y mirror.
+		const b3Vec3 LocalScale{static_cast<float>(Scale.X), static_cast<float>(Scale.Y), static_cast<float>(Scale.Z)};
+		const double RadiusScale = Scale.GetAbsMin();
+
+		for (const b3HullData* Hull : Hulls)
+		{
+			b3CreateTransformedHullShape(BodyId, &Def, Hull, b3Transform_identity, LocalScale);
+		}
+		for (const FGeometrySource::FSphere& Sphere : Spheres)
+		{
+			AddSphere(BodyId, Def, Sphere.Center * Scale, Sphere.Radius * RadiusScale);
+		}
+		for (const FGeometrySource::FCapsule& Capsule : Capsules)
+		{
+			AddCapsule(BodyId, Def, Capsule.A * Scale, Capsule.B * Scale, Capsule.Radius * RadiusScale);
+		}
+		for (const b3MeshData* Mesh : Meshes)
+		{
+			b3CreateMeshShape(BodyId, &Def, Mesh, LocalScale);
+		}
+		if (HeightField)
+		{
+			b3CreateHeightFieldShape(BodyId, &Def, HeightField);
+		}
+	}
+
+#pragma endregion
+}

@@ -1,0 +1,134 @@
+// Copyright 2026 Timothé Lapetite and contributors
+// Released under the MIT license https://opensource.org/license/MIT/
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Templates/Function.h"
+
+#include "PCGExBox3DSimulation.generated.h"
+
+UENUM()
+enum class EPCGExBox3DShape : uint8
+{
+	Box     = 0 UMETA(DisplayName = "Box", ToolTip="Box matching the point bounds."),
+	Sphere  = 1 UMETA(DisplayName = "Sphere", ToolTip="Sphere centered in the point bounds. Its radius is the largest half-size of the bounds."),
+	Capsule = 2 UMETA(DisplayName = "Capsule", ToolTip="Capsule along the longest axis of the point bounds. Its radius is the larger half-size of the other two axes."),
+};
+
+namespace PCGExBox3D
+{
+	class FGeometry;
+
+	/** A shape fitted to bounds, placed in the world. Unreal units and axes, like everything in this header. */
+	struct FBoundsShape
+	{
+		FVector Location = FVector::ZeroVector;
+		FQuat Rotation = FQuat::Identity;
+
+		EPCGExBox3DShape Shape = EPCGExBox3DShape::Box;
+
+		/** Local bounds, with the scale already applied. */
+		FVector Center = FVector::ZeroVector;
+		FVector HalfSize = FVector::OneVector;
+
+		/** Takes the placement and the scaled bounds from a point. */
+		PCGEXELEMENTSBOX3D_API void Set(const FTransform& InTransform, const FVector& InBoundsMin, const FVector& InBoundsMax);
+
+		/** False if any value is not a finite number, or the rotation cannot be normalized. */
+		PCGEXELEMENTSBOX3D_API bool IsValid() const;
+	};
+
+	/** A body that moves. */
+	struct FBody : FBoundsShape
+	{
+		/** cm/s. */
+		FVector LinearVelocity = FVector::ZeroVector;
+
+		/** Degrees per second, around each world axis. */
+		FVector AngularVelocity = FVector::ZeroVector;
+
+		/** kg/m3. */
+		double Density = 1000;
+
+		double Friction = 0.6;
+		double Restitution = 0;
+		double RollingResistance = 0;
+		double GravityScale = 1;
+
+		// Results.
+
+		/** At rest when the simulation ended. */
+		bool bSettled = false;
+
+		/** Seconds before the body came to rest for good, -1 if it did not. */
+		double SettleTime = -1;
+
+		/** Held up by a collider, or by another body, when the simulation ended. Without gravity, any contact counts. */
+		bool bRestsOnCollider = false;
+		bool bRestsOnBody = false;
+
+		/** Touched at any time. Needs FSimulationSettings::bTrackContacts. */
+		bool bTouchedCollider = false;
+		bool bTouchedBody = false;
+
+		/** Hardest impact, in cm/s. Below 10 cm/s is not counted. Needs FSimulationSettings::bTrackImpacts. */
+		double MaxImpactSpeed = 0;
+
+		PCGEXELEMENTSBOX3D_API bool IsValid() const;
+	};
+
+	/** Everything the bodies can hit. It never moves, and can be shared by simulations running at the same time. */
+	struct FColliders
+	{
+		struct FPlacement
+		{
+			TSharedPtr<const FGeometry> Geometry;
+			FTransform Transform = FTransform::Identity;
+		};
+
+		TArray<FBoundsShape> Shapes;
+		TArray<FPlacement> Placements;
+
+		double Friction = 0.6;
+		double Restitution = 0;
+	};
+
+	struct FSimulationSettings
+	{
+		/** cm/s2. */
+		FVector Gravity = FVector(0, 0, -980);
+
+		double LinearDamping = 0;
+		double AngularDamping = 0;
+
+		int32 StepsPerSecond = 60;
+		int32 SubSteps = 4;
+
+		/** Seconds. */
+		double MaxDuration = 10;
+
+		bool bStopWhenSettled = true;
+
+		bool bTrackContacts = false;
+		bool bTrackImpacts = false;
+	};
+
+	enum class ESimulationResult : uint8
+	{
+		Success,
+		Cancelled,
+		TooManyWorlds,
+	};
+
+	/**
+	 * Simulates all groups together in one world, then writes the final placement and the results into the bodies.
+	 * Invalid bodies are left out and unchanged. Same input in the same order gives the same result, to the bit.
+	 * Any thread. IsCancelled is polled before every step; bodies are unchanged unless the result is Success.
+	 */
+	PCGEXELEMENTSBOX3D_API ESimulationResult Simulate(
+		const FSimulationSettings& InSettings,
+		TConstArrayView<TArrayView<FBody>> Groups,
+		const FColliders& InColliders,
+		TFunctionRef<bool()> IsCancelled);
+}

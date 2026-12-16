@@ -42,6 +42,15 @@ public class PCGExElementsBox3D : ModuleRules
 				"Engine",
 				"PCG",
 				"PCGExCore",
+				"PCGExFoundations",
+			}
+		);
+
+		PrivateDependencyModuleNames.AddRange(
+			new string[]
+			{
+				"Chaos", // triangle meshes of complex collision
+				"PhysicsCore", // UBodySetupCore
 			}
 		);
 	}
