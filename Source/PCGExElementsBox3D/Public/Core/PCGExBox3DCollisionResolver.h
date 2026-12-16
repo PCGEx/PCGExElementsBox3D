@@ -4,7 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Core/PCGExBox3DSimulation.h"
+#include "Core/PCGExBox3DShapes.h"
 #include "Details/PCGExBox3DCollisionDetails.h"
 #include "UObject/SoftObjectPath.h"
 

@@ -14,11 +14,27 @@
 #include "Helpers/PCGExCollectionsHelpers.h"
 #include "Helpers/PCGExMetaHelpers.h"
 
+bool FPCGExBox3DSurfaceDetails::Validate(FPCGExContext* InContext) const
+{
+	if (!FMath::IsFinite(SurfaceResolution) || !FMath::IsFinite(SurfaceMargin))
+	{
+		PCGE_LOG_C(Error, GraphAndLog, InContext, FTEXT("Surface resolution and margin must be finite numbers."));
+		return false;
+	}
+
+	return true;
+}
+
 bool FPCGExBox3DColliderDetails::Validate(FPCGExContext* InContext) const
 {
-	if (!FMath::IsFinite(ColliderFriction) || !FMath::IsFinite(ColliderRestitution) || !FMath::IsFinite(SurfaceResolution) || !FMath::IsFinite(SurfaceMargin))
+	if (!Super::Validate(InContext))
 	{
-		PCGE_LOG_C(Error, GraphAndLog, InContext, FTEXT("Collider friction, restitution, surface resolution and margin must be finite numbers."));
+		return false;
+	}
+
+	if (!FMath::IsFinite(ColliderFriction) || !FMath::IsFinite(ColliderRestitution))
+	{
+		PCGE_LOG_C(Error, GraphAndLog, InContext, FTEXT("Collider friction and restitution must be finite numbers."));
 		return false;
 	}
 
@@ -81,7 +97,7 @@ namespace PCGExBox3D
 		}
 	}
 
-	void AddInputPins(TArray<FPCGPinProperties>& PinProperties, const FPCGExBox3DCollisionDetails& InCollision)
+	void AddCollisionPins(TArray<FPCGPinProperties>& PinProperties, const FPCGExBox3DCollisionDetails& InCollision)
 	{
 		if (InCollision.HasStagedSource())
 		{
@@ -91,7 +107,12 @@ namespace PCGExBox3D
 		{
 			PCGEX_PIN_PARAMS(PCGExCollections::Labels::SourceCollectionMapLabel, "Collection map information from, or merged from, Staging nodes. Not used: no collision source is Staged.", Advanced)
 		}
-		PCGEX_PIN_SPATIALS(Labels::SourceCollidersLabel, "What the points collide with. It never moves. Points find their collision like the simulated ones. Primitives and collision data use their own collision. Surfaces are seen from above. Dynamic meshes are taken in world space, and only stop what hits their front.", Normal)
+		PCGEX_PIN_SPATIALS(Labels::SourceCollidersLabel, "What the points collide with. It never moves. Points find their collision like those of the main input. Primitives and collision data use their own collision. Surfaces are seen from above. Dynamic meshes are taken in world space, and only stop what hits their front.", Normal)
+	}
+
+	void AddInputPins(TArray<FPCGPinProperties>& PinProperties, const FPCGExBox3DCollisionDetails& InCollision)
+	{
+		AddCollisionPins(PinProperties, InCollision);
 		PCGEX_PIN_FACTORIES(PCGExTensor::SourceTensorsLabel, "Push the points while they are simulated, on top of gravity.", Normal, FPCGExDataTypeInfoTensor::AsId())
 	}
 

@@ -73,9 +73,27 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DBodyDetails
 	FPCGExInputShorthandSelectorBoolean StartAsleep = FPCGExInputShorthandSelectorBoolean(FName("Settled"), false, false);
 };
 
+/** How the surfaces on the Colliders pin are read. */
+USTRUCT(BlueprintType)
+struct PCGEXELEMENTSBOX3D_API FPCGExBox3DSurfaceDetails
+{
+	GENERATED_BODY()
+
+	/** Distance between two heights read from a surface. Smaller is more precise, and slower. Landscapes round it to their own grid. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_Overridable, ClampMin=1, Units="cm"))
+	double SurfaceResolution = 100;
+
+	/** How far around the points of each input surfaces are read. Where points are simulated, the height they can fall from is added, and those that go further fall through. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_Overridable, ClampMin=0, Units="cm"))
+	double SurfaceMargin = 1000;
+
+	/** False, with an error, if a value cannot be used. */
+	bool Validate(FPCGExContext* InContext) const;
+};
+
 /** What the points collide with, from the Colliders pin. */
 USTRUCT(BlueprintType)
-struct PCGEXELEMENTSBOX3D_API FPCGExBox3DColliderDetails
+struct PCGEXELEMENTSBOX3D_API FPCGExBox3DColliderDetails : public FPCGExBox3DSurfaceDetails
 {
 	GENERATED_BODY()
 
@@ -86,14 +104,6 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DColliderDetails
 	/** How bouncy colliders are. The bounciest of the collider and the point wins. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_Overridable, ClampMin=0, ClampMax=1))
 	double ColliderRestitution = 0;
-
-	/** Distance between two heights read from a surface. Smaller is more precise, and slower. Landscapes round it to their own grid. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_Overridable, ClampMin=1, Units="cm"))
-	double SurfaceResolution = 100;
-
-	/** How far around the points of each input surfaces are read, on top of the height points can fall from. Points that go further fall through. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Colliders", meta=(PCG_Overridable, ClampMin=0, Units="cm"))
-	double SurfaceMargin = 1000;
 
 	/** False, with an error, if a value cannot be used. */
 	bool Validate(FPCGExContext* InContext) const;
@@ -334,7 +344,10 @@ namespace PCGExBox3D
 		const FLinearColor Node = FLinearColor(1.0f, 0.053613f, 0.0f, 1.0f);
 	}
 
-	/** The Map, Colliders and Tensors pins. */
+	/** The Map and Colliders pins. */
+	void AddCollisionPins(TArray<FPCGPinProperties>& PinProperties, const FPCGExBox3DCollisionDetails& InCollision);
+
+	/** The Map, Colliders and Tensors pins, for the nodes that simulate. */
 	void AddInputPins(TArray<FPCGPinProperties>& PinProperties, const FPCGExBox3DCollisionDetails& InCollision);
 
 	/** The Trajectories pin. */

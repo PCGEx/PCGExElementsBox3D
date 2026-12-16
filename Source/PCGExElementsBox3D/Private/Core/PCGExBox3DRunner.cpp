@@ -3,16 +3,13 @@
 
 #include "Core/PCGExBox3DRunner.h"
 
-#include "PCGContext.h"
 #include "PCGExCoreMacros.h"
 #include "PCGExLog.h"
 #include "PCGModule.h"
-#include "Core/PCGExBox3DCollisionResolver.h"
 #include "Core/PCGExBox3DTrajectories.h"
 #include "Core/PCGExContext.h"
 #include "Core/PCGExMT.h"
 #include "Core/PCGExTensorFactoryProvider.h"
-#include "Data/PCGBasePointData.h"
 #include "Data/PCGExData.h"
 #include "Data/PCGExPointIO.h"
 
@@ -42,20 +39,12 @@ namespace PCGExBox3D
 
 #pragma region FRunner
 
-	FRunner::FRunner(FPCGExContext* InContext, const FRunnerSettings& InSettings)
-		: Context(InContext), Settings(InSettings)
+	FRunner::FRunner(FPCGExContext* InContext, const FRunnerSettings& InSettings, const TSharedRef<FCollisionInputs>& InCollisionInputs)
+		: Context(InContext), Settings(InSettings), CollisionInputs(InCollisionInputs)
 	{
 	}
 
-	FRunner::~FRunner() = default;
-
-	bool FRunner::NeedsGameThread(const FPCGContext* InContext, const FPCGExBox3DCollisionDetails& InCollision, const FName InPointsPin)
-	{
-		return FCollisionResolver::NeedsGameThread(InContext, InCollision, InPointsPin, Labels::SourceCollidersLabel)
-			|| FColliderSources::NeedsGameThread(InContext, Labels::SourceCollidersLabel);
-	}
-
-	bool FRunner::Boot(const TSharedRef<PCGExData::FPointIOCollection>& InPoints)
+	bool FRunner::Boot()
 	{
 		const FPCGExBox3DOutputDetails& Outputs = Settings.Outputs;
 		if (!Outputs.Validate(Context)
@@ -77,17 +66,6 @@ namespace PCGExBox3D
 			Trajectories = MakeShared<PCGExData::FPointIOCollection>(Context);
 			Trajectories->OutputPin = Labels::OutputTrajectoriesLabel;
 		}
-
-		ColliderSources.Gather(Context, Labels::SourceCollidersLabel);
-		ColliderSources.SetSurfaceAreas(*InPoints, Settings.Colliders.SurfaceMargin, Settings.Colliders.SurfaceResolution);
-
-		Resolver = MakeUnique<FCollisionResolver>(Context, Settings.Collision);
-		Resolver->Boot();
-		for (const TSharedPtr<PCGExData::FPointIO>& IO : InPoints->Pairs)
-		{
-			ResolvedInputs.Add(Resolver->Add(IO.ToSharedRef(), /*bInColliders=*/false));
-		}
-		ColliderSources.Resolve(Context, *Resolver);
 
 		(void)PCGExFactories::GetInputFactories(Context, PCGExTensor::SourceTensorsLabel, TensorFactories, {FPCGExDataTypeInfoTensor::AsId()}, /*bRequired=*/false);
 		return true;
@@ -121,21 +99,6 @@ namespace PCGExBox3D
 		}
 	}
 
-	void FRunner::AddAssetDependencies() const
-	{
-		Resolver->AddDependencies();
-	}
-
-	void FRunner::FinishCollision()
-	{
-		Resolver->Finish();
-	}
-
-	TArray<uint64> FRunner::PrepareSurfaces() const
-	{
-		return ColliderSources.PrepareSurfaces(Context);
-	}
-
 	void FRunner::Start(const TSharedPtr<PCGExMT::FTaskManager>& InTaskManager, TArray<TSharedRef<FPointBodies>>&& InInputs)
 	{
 		Inputs = MoveTemp(InInputs);
@@ -161,13 +124,7 @@ namespace PCGExBox3D
 
 	void FRunner::Bake()
 	{
-		Resolver->Build();
-
-		FColliders Sources;
-		Sources.Friction = Settings.Colliders.ColliderFriction;
-		Sources.Restitution = Settings.Colliders.ColliderRestitution;
-		ColliderSources.Bake(Context, {Settings.Collision.ColliderFallback, Settings.Colliders.SurfaceResolution}, *Resolver, Sources);
-		Colliders = BakeColliders(Sources);
+		CollisionInputs->Bake(Settings.Colliders.ColliderFriction, Settings.Colliders.ColliderRestitution);
 	}
 
 	void FRunner::StartSimulations(const TSharedPtr<PCGExMT::FTaskManager>& InTaskManager)
@@ -227,16 +184,11 @@ namespace PCGExBox3D
 
 	void FRunner::SetCollision(FPointBodies& InInput) const
 	{
-		const TConstArrayView<FPointCollision> Collisions = Resolver->Get(ResolvedInputs[InInput.GetFacade()->Source->IOIndex]);
-		check(Collisions.Num() == InInput.Bodies.Num());
+		const int32 IOIndex = InInput.GetFacade()->Source->IOIndex;
+		CollisionInputs->Get(IOIndex, [&InInput](const int32 i) -> FPlacedCollision& { return InInput.Bodies[i]; });
 
-		for (int32 i = 0; i < Collisions.Num(); i++)
+		for (FBody& Body : InInput.Bodies)
 		{
-			FBody& Body = InInput.Bodies[i];
-			Body.Geometry = Resolver->GetGeometry(Collisions[i].Geometry);
-			Body.Shape = GetBoundsShape(Collisions[i].Shape);
-			Body.bEnabled &= Body.Geometry || Collisions[i].Shape != EPCGExBox3DFallback::LeaveOut;
-
 			// Box3D applies the resistance of either body, so a box would slow down the spheres that touch it.
 			if (!Body.Geometry && Body.Shape == EShape::Box)
 			{
@@ -246,11 +198,7 @@ namespace PCGExBox3D
 
 		if (Settings.Outputs.bWriteCollisionSource)
 		{
-			InInput.CollisionSources.SetNum(Collisions.Num());
-			for (int32 i = 0; i < Collisions.Num(); i++)
-			{
-				InInput.CollisionSources[i] = Resolver->GetSourceName(Collisions[i].Source);
-			}
+			InInput.CollisionSources = CollisionInputs->GetSourceNames(IOIndex);
 		}
 	}
 
@@ -260,7 +208,7 @@ namespace PCGExBox3D
 
 		FSimulation Simulation;
 		Simulation.Settings = SimulationSettings;
-		Simulation.Colliders = Colliders.Get();
+		Simulation.Colliders = CollisionInputs->GetColliders();
 		Simulation.PushField = TensorFactories.IsEmpty() ? nullptr : &TensorField;
 		Simulation.IsCancelled = [this]() { return Context->IsWorkCancelled(); };
 		Simulation.Groups.Reserve(InInputs.Num());
@@ -297,7 +245,7 @@ namespace PCGExBox3D
 				NumLocalRefused += Body.bRefused;
 
 				// What came to rest out there is held by something else.
-				NumLocalEscaped += Body.IsSimulated() && !Body.bRefused && !Body.bSettled && ColliderSources.IsOverUnreadSurface(Body.Location);
+				NumLocalEscaped += Body.IsSimulated() && !Body.bRefused && !Body.bSettled && CollisionInputs->GetColliderSources().IsOverUnreadSurface(Body.Location);
 			}
 		}
 		NumRefused += NumLocalRefused;

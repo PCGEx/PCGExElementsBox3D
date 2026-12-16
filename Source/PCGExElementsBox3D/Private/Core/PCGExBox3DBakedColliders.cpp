@@ -5,6 +5,7 @@
 
 #include "Box3D/Box3DConversion.h"
 #include "Core/PCGExBox3DGeometry.h"
+#include "Core/PCGExBox3DNarrowPhase.h"
 
 namespace PCGExBox3D
 {
@@ -27,14 +28,6 @@ namespace PCGExBox3D
 			{
 			}
 
-			virtual ~FCompoundSink() override
-			{
-				for (b3HullData* Hull : OwnedHulls)
-				{
-					b3DestroyHull(Hull);
-				}
-			}
-
 			FCompoundSink(const FCompoundSink&) = delete;
 			FCompoundSink& operator=(const FCompoundSink&) = delete;
 
@@ -46,20 +39,12 @@ namespace PCGExBox3D
 
 			virtual void Add(const b3HullData& InHull) override
 			{
-				AddOwned(b3CloneHull(&InHull));
+				Hulls.Add({HullStore.Add(InHull), Placement, Material});
 			}
 
 			virtual void AddScaled(const b3HullData& InHull, const b3Vec3& InScale) override
 			{
-				// Null when the scale is too extreme for the hull.
-				const FScaledHull Key(&InHull, FVector3f(InScale.x, InScale.y, InScale.z));
-				b3HullData** Existing = ScaledHulls.Find(Key);
-				b3HullData* Hull = Existing ? *Existing : ScaledHulls.Add(Key, b3CloneAndTransformHull(&InHull, b3Transform_identity, InScale));
-				if (!Existing && Hull)
-				{
-					OwnedHulls.Add(Hull);
-				}
-				if (Hull)
+				if (const b3HullData* Hull = HullStore.AddScaled(InHull, InScale))
 				{
 					Hulls.Add({Hull, Placement, Material});
 				}
@@ -105,8 +90,6 @@ namespace PCGExBox3D
 			}
 
 		private:
-			using FScaledHull = TPair<const b3HullData*, FVector3f>;
-
 			const b3SurfaceMaterial& Material;
 			b3Transform Placement = b3Transform_identity;
 
@@ -114,14 +97,7 @@ namespace PCGExBox3D
 			TArray<b3CompoundSphereDef> Spheres;
 			TArray<b3CompoundCapsuleDef> Capsules;
 
-			TArray<b3HullData*> OwnedHulls;
-			TMap<FScaledHull, b3HullData*> ScaledHulls;
-
-			void AddOwned(b3HullData* InHull)
-			{
-				OwnedHulls.Add(InHull);
-				Hulls.Add({InHull, Placement, Material});
-			}
+			FHullStore HullStore;
 		};
 
 		/** Spreads shapes over compounds by where they are. */
@@ -152,6 +128,60 @@ namespace PCGExBox3D
 			const b3SurfaceMaterial& Material;
 			TMap<FIntVector, int32> SinkPerCell;
 		};
+
+		/** Finds the bounds of meshes. */
+		class FMeshBoundsSink final : public IShapeSink
+		{
+		public:
+			const b3Transform Transform;
+			b3AABB Bounds = {{MAX_flt, MAX_flt, MAX_flt}, {-MAX_flt, -MAX_flt, -MAX_flt}};
+
+			explicit FMeshBoundsSink(const b3Transform& InTransform)
+				: Transform(InTransform)
+			{
+			}
+
+			virtual void Add(const b3MeshData& InMesh, const b3Vec3& InScale) override
+			{
+				Bounds = b3AABB_Union(Bounds, b3ComputeMeshAABB(&InMesh, Transform, InScale));
+			}
+
+			virtual void Add(const b3HullData& InHull) override
+			{
+			}
+
+			virtual void AddScaled(const b3HullData& InHull, const b3Vec3& InScale) override
+			{
+			}
+
+			virtual void Add(const b3Sphere& InSphere) override
+			{
+			}
+
+			virtual void Add(const b3Capsule& InCapsule) override
+			{
+			}
+
+			virtual void Add(const b3HeightFieldData& InHeightField) override
+			{
+			}
+		};
+
+		FConvex GetConvex(const b3ChildShape& InChild)
+		{
+			switch (InChild.type)
+			{
+			case b3_sphereShape:
+				return FConvex(InChild.sphere);
+			case b3_capsuleShape:
+				return FConvex(InChild.capsule);
+			default:
+				ensureMsgf(false, TEXT("Compounds only have convex shapes."));
+				[[fallthrough]];
+			case b3_hullShape:
+				return FConvex(*InChild.hull);
+			}
+		}
 	}
 
 	TSharedRef<const FBakedColliders> BakeColliders(const FColliders& InColliders)
@@ -160,7 +190,8 @@ namespace PCGExBox3D
 	}
 
 	FBakedColliders::FBakedColliders(const FColliders& InColliders)
-		: Material(b3DefaultSurfaceMaterial())
+		: MeshTree(b3DynamicTree_Create(0))
+		, Material(b3DefaultSurfaceMaterial())
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FBakedColliders);
 
@@ -186,7 +217,18 @@ namespace PCGExBox3D
 				Placement.Geometry->AddTo(Builder.GetSink(Location, Placement.Transform.GetRotation()), Scale);
 				if (Placement.Geometry->HasTriangles())
 				{
-					Triangles.Add(Placement);
+					const int32 Index = Triangles.Add(Placement);
+					if (Placement.Geometry->HasHeightField())
+					{
+						HeightFields.Add(Index);
+					}
+					else
+					{
+						const b3WorldTransform Transform = GetTrianglesTransform(Placement);
+						BakedColliders::FMeshBoundsSink Sink({b3Vec3_zero, Transform.q});
+						Placement.Geometry->AddTrianglesTo(Sink, Scale);
+						b3DynamicTree_CreateProxy(&MeshTree, b3OffsetAABB(Sink.Bounds, Transform.p), B3_DEFAULT_CATEGORY_BITS, Index);
+					}
 				}
 			}
 		}
@@ -206,6 +248,7 @@ namespace PCGExBox3D
 		{
 			b3DestroyCompound(Compound.Data);
 		}
+		b3DynamicTree_Destroy(&MeshTree);
 	}
 
 	void FBakedColliders::AddTo(const b3WorldId WorldId) const
@@ -224,10 +267,99 @@ namespace PCGExBox3D
 
 		for (const FColliders::FPlacement& Placement : Triangles)
 		{
-			BodyDef.position = Convert::Position(Placement.Transform.GetLocation());
-			BodyDef.rotation = b3MulQuat(Convert::Rotation(Placement.Transform.GetRotation()), Placement.Geometry->GetLocalRotation());
+			const b3WorldTransform Transform = GetTrianglesTransform(Placement);
+			BodyDef.position = Transform.p;
+			BodyDef.rotation = Transform.q;
 			FBodySink Sink(b3CreateBody(WorldId, &BodyDef), ShapeDef);
 			Placement.Geometry->AddTrianglesTo(Sink, Placement.Transform.GetScale3D());
 		}
+	}
+
+	b3WorldTransform FBakedColliders::GetTrianglesTransform(const FColliders::FPlacement& InPlacement)
+	{
+		return {
+			Convert::Position(InPlacement.Transform.GetLocation()),
+			b3MulQuat(Convert::Rotation(InPlacement.Transform.GetRotation()), InPlacement.Geometry->GetLocalRotation())};
+	}
+
+	float FBakedColliders::GetDepth(const TConstArrayView<FConvex> InShapes, const b3WorldTransform& InTransform, const bool bInCountEnclosed, const float InEnough) const
+	{
+		struct FQuery
+		{
+			const FBakedColliders& Colliders;
+			const b3WorldTransform& Transform;
+			const bool bCountEnclosed;
+			const float Enough;
+
+			const FConvex* Shape = nullptr;
+
+			/** From the shape to the compound at hand. */
+			b3Transform ShapeToCompound = b3Transform_identity;
+
+			float Depth = 0;
+
+			bool IsDone() const { return Depth > Enough; }
+
+			static bool OnChild(const b3CompoundData* InCompound, const int InChildIndex, void* InContext)
+			{
+				FQuery& Query = *static_cast<FQuery*>(InContext);
+				const b3ChildShape Child = b3GetCompoundChild(InCompound, InChildIndex);
+				const b3Transform ChildToShape = b3InvMulTransforms(Query.ShapeToCompound, Child.transform);
+				Query.Depth = b3MaxFloat(Query.Depth, PCGExBox3D::GetDepth(*Query.Shape, BakedColliders::GetConvex(Child), ChildToShape, Query.Enough));
+				return !Query.IsDone();
+			}
+
+			static bool OnMesh(int, const uint64_t InIndex, void* InContext)
+			{
+				FQuery& Query = *static_cast<FQuery*>(InContext);
+				Query.AddTriangles(static_cast<int32>(InIndex));
+				return !Query.IsDone();
+			}
+
+			void AddTriangles(const int32 InIndex)
+			{
+				const FColliders::FPlacement& Placement = Colliders.Triangles[InIndex];
+				const b3WorldTransform TrianglesTransform = GetTrianglesTransform(Placement);
+				FTriangleDepth TriangleDepth(
+					*Shape, b3InvMulWorldTransforms(TrianglesTransform, Transform), b3InvRotateVector(TrianglesTransform.q, {0, 0, 1}), bCountEnclosed, Enough);
+				Placement.Geometry->AddTrianglesTo(TriangleDepth, Placement.Transform.GetScale3D());
+				Depth = b3MaxFloat(Depth, TriangleDepth.GetDepth());
+			}
+		};
+
+		FQuery Query{*this, InTransform, bInCountEnclosed, InEnough};
+		for (const FConvex& Shape : InShapes)
+		{
+			Query.Shape = &Shape;
+
+			for (const FCompound& Compound : Compounds)
+			{
+				// Not b3OverlapCompound: it misses compounds that are not at the origin of the query.
+				Query.ShapeToCompound = b3ToRelativeTransform(InTransform, Compound.Origin);
+				b3QueryCompound(Compound.Data, Shape.GetBounds(Query.ShapeToCompound), &FQuery::OnChild, &Query);
+				if (Query.IsDone())
+				{
+					return Query.Depth;
+				}
+			}
+
+			b3AABB Bounds = b3OffsetAABB(Shape.GetBounds({b3Vec3_zero, InTransform.q}), InTransform.p);
+			if (bInCountEnclosed)
+			{
+				// What encloses a shape is above it.
+				Bounds.upperBound.z = B3_HUGE;
+			}
+			(void)b3DynamicTree_Query(&MeshTree, Bounds, B3_DEFAULT_MASK_BITS, false, &FQuery::OnMesh, &Query);
+
+			for (int32 i = 0; i < HeightFields.Num() && !Query.IsDone(); i++)
+			{
+				Query.AddTriangles(HeightFields[i]);
+			}
+			if (Query.IsDone())
+			{
+				return Query.Depth;
+			}
+		}
+		return Query.Depth;
 	}
 }

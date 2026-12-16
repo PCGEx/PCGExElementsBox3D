@@ -47,6 +47,39 @@ namespace PCGExBox3D
 
 #pragma endregion
 
+#pragma region FHullStore
+
+	FHullStore::~FHullStore()
+	{
+		for (b3HullData* Hull : Hulls)
+		{
+			b3DestroyHull(Hull);
+		}
+	}
+
+	const b3HullData* FHullStore::Add(const b3HullData& InHull)
+	{
+		return Hulls.Add_GetRef(b3CloneHull(&InHull));
+	}
+
+	const b3HullData* FHullStore::AddScaled(const b3HullData& InHull, const b3Vec3& InScale)
+	{
+		const FScaledHull Key(&InHull, FVector3f(InScale.x, InScale.y, InScale.z));
+		if (b3HullData* const* Existing = ScaledHulls.Find(Key))
+		{
+			return *Existing;
+		}
+
+		b3HullData* Hull = ScaledHulls.Add(Key, b3CloneAndTransformHull(&InHull, b3Transform_identity, InScale));
+		if (Hull)
+		{
+			Hulls.Add(Hull);
+		}
+		return Hull;
+	}
+
+#pragma endregion
+
 	void AddSphere(IShapeSink& OutSink, const FVector& Center, const double Radius)
 	{
 		OutSink.Add(b3Sphere{Convert::Vector(Center), static_cast<float>(FMath::Max(Radius, MinHalfSize) * Convert::ToMeters)});

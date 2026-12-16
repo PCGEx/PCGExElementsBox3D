@@ -407,7 +407,7 @@ namespace PCGExBox3D
 		}
 	}
 
-	void FColliderSources::SetSurfaceAreas(const PCGExData::FPointIOCollection& InPoints, const double InMargin, const double InResolution)
+	void FColliderSources::SetSurfaceAreas(const PCGExData::FPointIOCollection& InPoints, const double InMargin, const double InResolution, const bool bInPointsFall)
 	{
 		if (Surfaces.IsEmpty())
 		{
@@ -433,7 +433,7 @@ namespace PCGExBox3D
 			{
 				// How low an unbounded surface goes is unknown until it is read.
 				const double Bottom = Bounds.IsValid ? FMath::Min(Bounds.Min.Z, PointBounds.Min.Z) : PointBounds.Min.Z;
-				const double Drop = FMath::Clamp(PointBounds.Max.Z - Bottom, 0.0, ColliderSources::MaxDropHeight);
+				const double Drop = bInPointsFall ? FMath::Clamp(PointBounds.Max.Z - Bottom, 0.0, ColliderSources::MaxDropHeight) : 0;
 
 				FBox Area = PointBounds.ExpandBy(FMath::Max(InMargin, 0.0) + Drop);
 
@@ -476,6 +476,36 @@ namespace PCGExBox3D
 		{
 			const bool bExists = !Surface.Data->IsBounded() || Surface.Data->GetBounds().IsInsideXY(InLocation);
 			if (bExists && !Surface.Areas.ContainsByPredicate([&InLocation](const FBox& Area) { return Area.IsInsideXY(InLocation); }))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool FColliderSources::IsOverUnreadSurface(const FBox& InBounds) const
+	{
+		for (const FSurface& Surface : Surfaces)
+		{
+			FBox Over = InBounds;
+			if (Surface.Data->IsBounded())
+			{
+				const FBox Bounds = Surface.Data->GetBounds();
+				Over.Min.X = FMath::Max(Over.Min.X, Bounds.Min.X);
+				Over.Min.Y = FMath::Max(Over.Min.Y, Bounds.Min.Y);
+				Over.Max.X = FMath::Min(Over.Max.X, Bounds.Max.X);
+				Over.Max.Y = FMath::Min(Over.Max.Y, Bounds.Max.Y);
+				if (Over.Min.X >= Over.Max.X || Over.Min.Y >= Over.Max.Y)
+				{
+					continue;
+				}
+			}
+
+			const bool bRead = Surface.Areas.ContainsByPredicate([&Over](const FBox& Area)
+			{
+				return Area.Min.X <= Over.Min.X && Area.Min.Y <= Over.Min.Y && Area.Max.X >= Over.Max.X && Area.Max.Y >= Over.Max.Y;
+			});
+			if (!bRead)
 			{
 				return true;
 			}

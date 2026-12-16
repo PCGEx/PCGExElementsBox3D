@@ -35,11 +35,6 @@ namespace PCGExBox3D
 		// Cosine between "up" and the contact direction from which a contact holds the body up.
 		constexpr double MinSupport = 0.1;
 
-		bool IsWithinReach(const FVector& V)
-		{
-			return !V.ContainsNaN() && V.GetAbsMax() <= MaxValue;
-		}
-
 		float LimitToFloat(const double V, const double Min)
 		{
 			return static_cast<float>(FMath::Clamp(V, Min, MaxValue));
@@ -620,27 +615,11 @@ namespace PCGExBox3D
 
 #pragma region Bodies
 
-	void FBoundsShape::Set(const FTransform& InTransform, const FVector& InBoundsMin, const FVector& InBoundsMax)
-	{
-		const FVector Scale = InTransform.GetScale3D();
-		Location = InTransform.GetLocation();
-		Rotation = InTransform.GetRotation();
-		Center = (InBoundsMin + InBoundsMax) * 0.5 * Scale;
-		HalfSize = ((InBoundsMax - InBoundsMin) * 0.5 * Scale).GetAbs();
-	}
-
-	bool FBoundsShape::IsValid() const
-	{
-		using namespace Simulation;
-		return IsWithinReach(Location) && IsWithinReach(Center) && IsWithinReach(HalfSize)
-			&& !Rotation.ContainsNaN() && Rotation.SizeSquared() > UE_SMALL_NUMBER && FMath::IsFinite(Rotation.SizeSquared());
-	}
-
 	bool FBody::IsValid() const
 	{
 		using namespace Simulation;
-		return FBoundsShape::IsValid()
-			&& IsWithinReach(Scale) && IsWithinReach(LinearVelocity) && IsWithinReach(AngularVelocity)
+		return FPlacedCollision::IsValid()
+			&& IsWithinReach(LinearVelocity) && IsWithinReach(AngularVelocity)
 			&& FMath::IsFinite(Density) && FMath::IsFinite(Friction) && FMath::IsFinite(Restitution)
 			&& FMath::IsFinite(RollingResistance) && FMath::IsFinite(GravityScale);
 	}

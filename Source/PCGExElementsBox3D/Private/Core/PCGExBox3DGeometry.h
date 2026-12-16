@@ -6,7 +6,7 @@
 #include "CoreMinimal.h"
 #include "Box3D/Box3DLibrary.h"
 #include "Core/PCGExBox3DGeometrySource.h"
-#include "Core/PCGExBox3DSimulation.h"
+#include "Core/PCGExBox3DShapes.h"
 
 namespace PCGExBox3D
 {
@@ -45,6 +45,29 @@ namespace PCGExBox3D
 		const b3ShapeDef& Def;
 	};
 
+	/** Owns hulls, and shares those that come from the same hull with the same scale. */
+	class FHullStore
+	{
+	public:
+		FHullStore() = default;
+		~FHullStore();
+
+		FHullStore(const FHullStore&) = delete;
+		FHullStore& operator=(const FHullStore&) = delete;
+
+		/** A copy. */
+		const b3HullData* Add(const b3HullData& InHull);
+
+		/** Null when the scale is too extreme for the hull. InHull must outlive the store. */
+		const b3HullData* AddScaled(const b3HullData& InHull, const b3Vec3& InScale);
+
+	private:
+		using FScaledHull = TPair<const b3HullData*, FVector3f>;
+
+		TArray<b3HullData*> Hulls;
+		TMap<FScaledHull, b3HullData*> ScaledHulls;
+	};
+
 	/** Box3D shapes ready to be added to any number of bodies. Immutable, so any thread and any world can use it. */
 	class FGeometry
 	{
@@ -65,6 +88,7 @@ namespace PCGExBox3D
 		void AddTrianglesTo(IShapeSink& OutSink, const FVector& Scale) const;
 
 		bool HasTriangles() const { return !Meshes.IsEmpty() || HeightField; }
+		bool HasHeightField() const { return HeightField != nullptr; }
 
 		/** Whether geometry placed with this scale still has a volume to collide with. */
 		static bool HasVolume(const FVector& Scale) { return Scale.GetAbsMin() > UE_KINDA_SMALL_NUMBER; }
@@ -85,6 +109,12 @@ namespace PCGExBox3D
 
 	/** No value goes past this, whatever its unit. It comes from lengths in centimeters: Box3D considers positions broken from there on. */
 	constexpr double MaxValue = 1.0e11;
+
+	/** False for anything that is not a number, too. */
+	FORCEINLINE bool IsWithinReach(const FVector& V)
+	{
+		return !V.ContainsNaN() && V.GetAbsMax() <= MaxValue;
+	}
 
 	/** Box3D's own collision tolerance, in centimeters: thinner shapes are not reliable. */
 	constexpr double MinHalfSize = 0.5;

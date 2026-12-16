@@ -4,44 +4,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Core/PCGExBox3DShapes.h"
 #include "Templates/Function.h"
 
 namespace PCGExBox3D
 {
-	class FBakedColliders;
-	class FGeometry;
-
-	/** How a shape fills bounds. */
-	enum class EShape : uint8
-	{
-		Box,
-
-		/** Centered in the bounds. Its radius is their largest half-size. */
-		Sphere,
-
-		/** Along the longest axis of the bounds. Its radius is the larger half-size of the other two axes. */
-		Capsule,
-	};
-
-	/** A shape fitted to bounds, placed in the world. Unreal units and axes, like everything in this header. */
-	struct FBoundsShape
-	{
-		FVector Location = FVector::ZeroVector;
-		FQuat Rotation = FQuat::Identity;
-
-		EShape Shape = EShape::Box;
-
-		/** Local bounds, with the scale already applied. */
-		FVector Center = FVector::ZeroVector;
-		FVector HalfSize = FVector::OneVector;
-
-		/** Takes the placement and the scaled bounds from a point. */
-		PCGEXELEMENTSBOX3D_API void Set(const FTransform& InTransform, const FVector& InBoundsMin, const FVector& InBoundsMax);
-
-		/** False if any value is not a number or is out of reach of any simulation, or the rotation cannot be normalized. */
-		PCGEXELEMENTSBOX3D_API bool IsValid() const;
-	};
-
 	/** World axes. */
 	struct FAxes
 	{
@@ -50,18 +17,9 @@ namespace PCGExBox3D
 		bool Z = false;
 	};
 
-	/** A body that moves. */
-	struct FBody : FBoundsShape
+	/** A body that moves. When not enabled, it stays where it is, and the others go through it. */
+	struct FBody : FPlacedCollision
 	{
-		/** Replaces the bounds when set. Must come from FGeometrySource::Capture with ECollisionPreference::Moving. */
-		TSharedPtr<const FGeometry> Geometry;
-
-		/** Applied to Geometry only. */
-		FVector Scale = FVector::OneVector;
-
-		/** When false, the body is left out: it stays where it is, and the others go through it. */
-		bool bEnabled = true;
-
 		/** The body never moves. Others collide with it, and links can hang from it. */
 		bool bFixed = false;
 
@@ -197,25 +155,6 @@ namespace PCGExBox3D
 		/** Between the anchors as the bodies are now. */
 		PCGEXELEMENTSBOX3D_API double GetAnchorDistance(TConstArrayView<FBody> InBodies) const;
 	};
-
-	/** Everything the bodies can hit. It never moves. */
-	struct FColliders
-	{
-		struct FPlacement
-		{
-			TSharedPtr<const FGeometry> Geometry;
-			FTransform Transform = FTransform::Identity;
-		};
-
-		TArray<FBoundsShape> Shapes;
-		TArray<FPlacement> Placements;
-
-		double Friction = 0.6;
-		double Restitution = 0;
-	};
-
-	/** Prepares colliders for any number of simulations, which can run at the same time. Any thread. */
-	PCGEXELEMENTSBOX3D_API TSharedRef<const FBakedColliders> BakeColliders(const FColliders& InColliders);
 
 	/** Where a body was at some point of the simulation. */
 	struct FTrajectorySample

@@ -4,7 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Core/PCGExBox3DSimulation.h"
+#include "Core/PCGExBox3DShapes.h"
 #include "Details/PCGExBox3DCollisionDetails.h"
 
 class UBodySetup;
@@ -53,17 +53,20 @@ namespace PCGExBox3D
 		void Resolve(FPCGExContext* InContext, FCollisionResolver& InOutResolver);
 
 		/**
-		 * Decides where each surface is read: around the valid points, by InMargin plus the height they can fall from, since a pile
-		 * spreads about as far as it drops. Inputs that are far apart get their own area, so that what is between them costs
-		 * nothing. Call after Gather.
+		 * Decides where each surface is read: around the valid points, by InMargin. With bInPointsFall, also by the height they can fall
+		 * from, since a pile spreads about as far as it drops. Inputs that are far apart get their own area, so that what is between
+		 * them costs nothing. Call after Gather.
 		 */
-		void SetSurfaceAreas(const PCGExData::FPointIOCollection& InPoints, double InMargin, double InResolution);
+		void SetSurfaceAreas(const PCGExData::FPointIOCollection& InPoints, double InMargin, double InResolution, bool bInPointsFall);
 
 		/** Asks the surfaces to load what reading them needs. Wait on the returned tasks before Bake. */
 		TArray<uint64> PrepareSurfaces(FPCGExContext* InContext) const;
 
 		/** True where a surface exists but was not read, so nothing stops a body there. */
 		bool IsOverUnreadSurface(const FVector& InLocation) const;
+
+		/** Same for any part of these bounds. */
+		bool IsOverUnreadSurface(const FBox& InBounds) const;
 
 		/** Any thread, once InResolver is built. Stops early when the context is cancelled. */
 		void Bake(FPCGExContext* InContext, const FColliderBakeSettings& InSettings, const FCollisionResolver& InResolver, FColliders& OutColliders) const;
