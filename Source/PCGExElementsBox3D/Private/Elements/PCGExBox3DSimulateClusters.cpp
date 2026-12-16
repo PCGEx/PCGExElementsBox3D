@@ -144,6 +144,7 @@ bool FPCGExBox3DSimulateClustersElement::Boot(FPCGExContext* InContext) const
 		return false;
 	}
 
+	Context->Runner->UseTensors(Settings->Tensors);
 	return !Settings->bWriteTrajectories || Context->Runner->RecordTrajectories(Settings->Trajectories);
 }
 
@@ -333,7 +334,7 @@ namespace PCGExBox3DSimulateClusters
 		PCGEX_TYPED_CONTEXT_AND_SETTINGS(Box3DSimulateClusters)
 
 		PointBodies = MakeShared<PCGExBox3D::FPointBodies>(VtxDataFacade);
-		if (!PointBodies->Init(Settings->Body, Settings->Outputs))
+		if (!PointBodies->Init(Settings->Body, Settings->Outputs) || !Context->Runner->InitTensors(*PointBodies))
 		{
 			PointBodies.Reset();
 			bIsBatchValid = false;

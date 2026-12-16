@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "Core/PCGExBox3DSimulation.h"
+#include "Core/PCGExTensorHandler.h"
 #include "Details/PCGExBox3DCollisionDetails.h"
 #include "Details/PCGExInputShorthandsDetails.h"
 
@@ -134,6 +135,27 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DSimulationDetails
 
 	/** False, with an error, if a value cannot be used. */
 	bool Init(FPCGExContext* InContext, PCGExBox3D::FSimulationSettings& OutSettings) const;
+};
+
+/** How the Tensors pin pushes points. */
+USTRUCT(BlueprintType)
+struct PCGEXELEMENTSBOX3D_API FPCGExBox3DTensorDetails
+{
+	GENERATED_BODY()
+
+	FPCGExBox3DTensorDetails()
+	{
+		// How strong a tensor is matters here, not only where it points.
+		Sampling.bNormalize = false;
+	}
+
+	/** Acceleration given by a tensor of length 1, in cm/s2. 980 pushes as hard as gravity, 0 does not push, and negative values pull the other way. Heavy and light points are pushed alike. Points that are at rest only move again when something touches them. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Tensors", meta=(PCG_Overridable))
+	FPCGExInputShorthandSelectorDouble Strength = FPCGExInputShorthandSelectorDouble(FName("Strength"), 980.0);
+
+	/** How tensors are read. Several tensors are blended by weight, they do not add up. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Tensors", meta=(PCG_Overridable, DisplayName="Tensor Sampling Settings"))
+	FPCGExTensorHandlerDetails Sampling;
 };
 
 /** What to write on the points. */
@@ -300,7 +322,7 @@ namespace PCGExBox3D
 		const FName OutputTrajectoriesLabel = FName("Trajectories");
 	}
 
-	/** The Map and the Colliders pins. */
+	/** The Map, Colliders and Tensors pins. */
 	void AddInputPins(TArray<FPCGPinProperties>& PinProperties, const FPCGExBox3DCollisionDetails& InCollision);
 
 	/** The Trajectories pin. */

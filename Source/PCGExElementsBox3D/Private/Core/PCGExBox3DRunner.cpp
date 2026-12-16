@@ -10,6 +10,8 @@
 #include "Clusters/PCGExClustersHelpers.h"
 #include "Core/PCGExContext.h"
 #include "Core/PCGExMT.h"
+#include "Core/PCGExTensorFactoryProvider.h"
+#include "Core/PCGExTensorHandler.h"
 #include "Data/PCGBasePointData.h"
 #include "Data/PCGExData.h"
 #include "Data/PCGExPointIO.h"
@@ -72,6 +74,31 @@ namespace PCGExBox3D
 		return true;
 	}
 
+	bool FPointBodies::InitTensors(FPCGExContext* InContext, const FPCGExBox3DTensorDetails& InDetails, const TArray<TObjectPtr<const UPCGExTensorFactoryData>>& InFactories)
+	{
+		Strength = InDetails.Strength.GetValueSetting();
+		if (!Strength->Init(Facade))
+		{
+			return false;
+		}
+		Strengths.SetNumZeroed(Facade->GetNum());
+
+		TensorsHandler = MakeShared<PCGExTensor::FTensorsHandler>(InDetails.Sampling);
+		return TensorsHandler->Init(InContext, InFactories, Facade);
+	}
+
+	FVector FPointBodies::GetAcceleration(const int32 InIndex, const FTransform& InTransform) const
+	{
+		if (Strengths[InIndex] == 0)
+		{
+			return FVector::ZeroVector;
+		}
+
+		bool bSuccess = false;
+		const PCGExTensor::FTensorSample Sample = TensorsHandler->Sample(InIndex, InTransform, bSuccess);
+		return bSuccess ? Sample.DirectionAndSize * Strengths[InIndex] : FVector::ZeroVector;
+	}
+
 	void FPointBodies::Read(const PCGExMT::FScope& Scope)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::FPointBodies::Read);
@@ -101,6 +128,11 @@ namespace PCGExBox3D
 			Body.LockedRotation = GetAxes(LockRotation->Read(Index));
 			Body.bStartAsleep = StartAsleep && StartAsleep->Read(Index);
 			Body.RollingResistance = RollingResistance->Read(Index);
+
+			if (Strength)
+			{
+				Strengths[Index] = Strength->Read(Index);
+			}
 
 			if (InitialTransformWriter)
 			{
@@ -254,6 +286,28 @@ namespace PCGExBox3D
 
 #pragma endregion
 
+#pragma region FTensorField
+
+	/** The tensors, for inputs that are simulated together. */
+	class FTensorField final : public IPushField
+	{
+	public:
+		explicit FTensorField(const TConstArrayView<TSharedRef<FPointBodies>> InInputs)
+			: Inputs(InInputs)
+		{
+		}
+
+		virtual FVector GetAcceleration(const int32 InGroupIndex, const int32 InBodyIndex, const FTransform& InTransform) const override
+		{
+			return Inputs[InGroupIndex]->GetAcceleration(InBodyIndex, InTransform);
+		}
+
+	private:
+		TConstArrayView<TSharedRef<FPointBodies>> Inputs;
+	};
+
+#pragma endregion
+
 #pragma region FRunner
 
 	FRunner::FRunner(FPCGExContext* InContext)
@@ -317,6 +371,17 @@ namespace PCGExBox3D
 		ColliderSources.Resolve(Context, *Resolver);
 
 		return true;
+	}
+
+	void FRunner::UseTensors(const FPCGExBox3DTensorDetails& InDetails)
+	{
+		TensorDetails = &InDetails;
+		(void)PCGExFactories::GetInputFactories(Context, PCGExTensor::SourceTensorsLabel, TensorFactories, {FPCGExDataTypeInfoTensor::AsId()}, /*bRequired=*/false);
+	}
+
+	bool FRunner::InitTensors(FPointBodies& InInput) const
+	{
+		return TensorFactories.IsEmpty() || InInput.InitTensors(Context, *TensorDetails, TensorFactories);
 	}
 
 	bool FRunner::RecordTrajectories(const FPCGExBox3DTrajectoryDetails& InDetails)
@@ -497,10 +562,13 @@ namespace PCGExBox3D
 		FTrajectories LocalTrajectories;
 		LocalTrajectories.Spacing = TrajectoryDetails ? TrajectoryDetails->Spacing : 0;
 
+		const FTensorField TensorField(InInputs);
+
 		const double StartTime = FPlatformTime::Seconds();
 		const ESimulationResult Result = PCGExBox3D::Simulate(
 			LocalSettings, Groups, Colliders, [this]() { return Context->IsWorkCancelled(); }, Links,
-			TrajectoryDetails ? &LocalTrajectories : nullptr);
+			TrajectoryDetails ? &LocalTrajectories : nullptr,
+			TensorFactories.IsEmpty() ? nullptr : &TensorField);
 
 		if (Result == ESimulationResult::TooManyWorlds)
 		{

@@ -231,6 +231,19 @@ namespace PCGExBox3D
 		TArray<TArray<FTrajectorySample>> Bodies;
 	};
 
+	/** Pushes bodies around while they are simulated. */
+	class IPushField
+	{
+	public:
+		virtual ~IPushField() = default;
+
+		/**
+		 * The acceleration to add to gravity for a body where it is now, in cm/s2. Called once per step for each body that is awake,
+		 * from several threads at once. Must only depend on its parameters, or results are not repeatable.
+		 */
+		virtual FVector GetAcceleration(int32 InGroupIndex, int32 InBodyIndex, const FTransform& InTransform) const = 0;
+	};
+
 	struct FSimulationSettings
 	{
 		/** cm/s2. */
@@ -278,6 +291,7 @@ namespace PCGExBox3D
 	 * Disabled and invalid bodies are left out and unchanged, and so are links that are invalid or attached to them. Same input in the same order gives the same result, to the bit.
 	 * Any thread. IsCancelled is polled before every step; bodies are unchanged unless the result is Success.
 	 * Recording trajectories does not change the result. They are incomplete unless the result is Success.
+	 * A push does not wake up bodies that are at rest.
 	 */
 	PCGEXELEMENTSBOX3D_API ESimulationResult Simulate(
 		const FSimulationSettings& InSettings,
@@ -285,5 +299,6 @@ namespace PCGExBox3D
 		const FColliders& InColliders,
 		TFunctionRef<bool()> IsCancelled,
 		TArrayView<FLink> InOutLinks = {},
-		FTrajectories* OutTrajectories = nullptr);
+		FTrajectories* OutTrajectories = nullptr,
+		const IPushField* InPushField = nullptr);
 }

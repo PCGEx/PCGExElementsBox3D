@@ -9,6 +9,7 @@
 #include "PCGParamData.h"
 #include "PCGPin.h"
 #include "Core/PCGExContext.h"
+#include "Core/PCGExTensorFactoryProvider.h"
 #include "Data/PCGSpatialData.h"
 #include "Helpers/PCGExCollectionsHelpers.h"
 #include "Helpers/PCGExMetaHelpers.h"
@@ -80,6 +81,7 @@ namespace PCGExBox3D
 			PCGEX_PIN_PARAMS(PCGExCollections::Labels::SourceCollectionMapLabel, "Collection map information from, or merged from, Staging nodes. Not used: no collision source is Staged.", Advanced)
 		}
 		PCGEX_PIN_SPATIALS(Labels::SourceCollidersLabel, "What the points collide with. It never moves. Points find their collision like the simulated ones. Primitives and collision data use their own collision. Surfaces are seen from above. Dynamic meshes are taken in world space, and only stop what hits their front.", Normal)
+		PCGEX_PIN_FACTORIES(PCGExTensor::SourceTensorsLabel, "Push the points while they are simulated, on top of gravity.", Normal, FPCGExDataTypeInfoTensor::AsId())
 	}
 
 #if WITH_EDITOR

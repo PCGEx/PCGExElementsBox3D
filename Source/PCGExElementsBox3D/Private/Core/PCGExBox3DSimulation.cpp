@@ -6,6 +6,7 @@
 #include "PCGExBox3DWorld.h"
 #include "Box3D/Box3DConversion.h"
 #include "Async/Fundamental/Scheduler.h"
+#include "Async/ParallelFor.h"
 #include "Core/PCGExBox3DGeometry.h"
 
 namespace PCGExBox3D
@@ -148,6 +149,11 @@ namespace PCGExBox3D
 		struct FTracked
 		{
 			FBody* Body = nullptr;
+
+			/** Where the body is in the groups. */
+			int32 GroupIndex = 0;
+			int32 BodyIndex = 0;
+
 			b3BodyId Id = b3_nullBodyId;
 			double SettleTime = -1;
 			double MaxImpactSpeed = 0;
@@ -211,22 +217,21 @@ namespace PCGExBox3D
 		class FRecorder
 		{
 		public:
-			/** Tracked has the simulated bodies of Groups, in the same order. */
 			FRecorder(FTrajectories& OutTrajectories, const TArray<FTracked>& InTracked, const TConstArrayView<TArrayView<FBody>> Groups)
 				: Trajectories(OutTrajectories), Tracked(InTracked)
 			{
 				int32 NumBodies = 0;
-				Indices.Reserve(Tracked.Num());
+				TArray<int32> GroupStarts;
 				for (const TArrayView<FBody>& Group : Groups)
 				{
-					for (const FBody& Body : Group)
-					{
-						if (Tracked.IsValidIndex(Indices.Num()) && Tracked[Indices.Num()].Body == &Body)
-						{
-							Indices.Add(NumBodies);
-						}
-						NumBodies++;
-					}
+					GroupStarts.Add(NumBodies);
+					NumBodies += Group.Num();
+				}
+
+				Indices.Reserve(Tracked.Num());
+				for (const FTracked& Body : Tracked)
+				{
+					Indices.Add(GroupStarts[Body.GroupIndex] + Body.BodyIndex);
 				}
 
 				ImpactSpeeds.SetNumZeroed(Tracked.Num());
@@ -318,6 +323,63 @@ namespace PCGExBox3D
 			TArray<double> ImpactSpeeds;
 
 			int32 GetIndex(const FTracked* InTracked) const { return static_cast<int32>(InTracked - Tracked.GetData()); }
+		};
+
+		/** Applies a push field. */
+		class FPusher
+		{
+		public:
+			FPusher(const IPushField& InField, const TArray<FTracked>& InTracked, const int32 InNumWorkers)
+				: Field(InField), Tracked(InTracked), bParallel(InNumWorkers > 1)
+			{
+				Forces.SetNumUninitialized(Tracked.Num());
+			}
+
+			/** Reads the field where bodies are now. */
+			void Update()
+			{
+				ParallelFor(
+					TEXT("PCGExBox3D::Push"), Tracked.Num(), MinPushBatch,
+					[this](const int32 i) { Forces[i] = GetForce(Tracked[i]); },
+					bParallel ? EParallelForFlags::None : EParallelForFlags::ForceSingleThread);
+			}
+
+			/** Box3D forgets forces after each step. */
+			void Apply() const
+			{
+				for (int32 i = 0; i < Tracked.Num(); i++)
+				{
+					if (b3LengthSquared(Forces[i]) > 0)
+					{
+						b3Body_ApplyForceToCenter(Tracked[i].Id, Forces[i], /*wake=*/false);
+					}
+				}
+			}
+
+		private:
+			// Fewer are not worth another thread.
+			static constexpr int32 MinPushBatch = 64;
+
+			const IPushField& Field;
+			const TArray<FTracked>& Tracked;
+			const bool bParallel;
+			TArray<b3Vec3> Forces;
+
+			b3Vec3 GetForce(const FTracked& InTracked) const
+			{
+				if (InTracked.Body->bFixed || !b3Body_IsAwake(InTracked.Id))
+				{
+					return b3Vec3_zero;
+				}
+
+				const b3WorldTransform Transform = b3Body_GetTransform(InTracked.Id);
+				const FVector Acceleration = Field.GetAcceleration(
+					InTracked.GroupIndex, InTracked.BodyIndex,
+					FTransform(Convert::Rotation(Transform.q), Convert::Position(Transform.p), InTracked.Body->Scale));
+
+				const b3Vec3 Force = b3MulSV(b3Body_GetMass(InTracked.Id), Convert::Vector(Acceleration));
+				return b3IsValidVec3(Force) ? Force : b3Vec3_zero;
+			}
 		};
 
 		void SetupLink(b3JointDef& Def, FLink& InLink, const b3BodyId A, const b3BodyId B)
@@ -675,21 +737,26 @@ namespace PCGExBox3D
 		const FColliders& InColliders,
 		const TFunctionRef<bool()> IsCancelled,
 		const TArrayView<FLink> InOutLinks,
-		FTrajectories* OutTrajectories)
+		FTrajectories* OutTrajectories,
+		const IPushField* InPushField)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::Simulate);
 
 		using namespace Simulation;
 
 		TArray<FTracked> Tracked;
-		for (const TArrayView<FBody>& Group : Groups)
+		for (int32 GroupIndex = 0; GroupIndex < Groups.Num(); GroupIndex++)
 		{
+			const TArrayView<FBody>& Group = Groups[GroupIndex];
 			Tracked.Reserve(Tracked.Num() + Group.Num());
-			for (FBody& Body : Group)
+			for (int32 BodyIndex = 0; BodyIndex < Group.Num(); BodyIndex++)
 			{
-				if (Body.IsSimulated())
+				if (Group[BodyIndex].IsSimulated())
 				{
-					Tracked.AddDefaulted_GetRef().Body = &Body;
+					FTracked& Body = Tracked.AddDefaulted_GetRef();
+					Body.Body = &Group[BodyIndex];
+					Body.GroupIndex = GroupIndex;
+					Body.BodyIndex = BodyIndex;
 				}
 			}
 		}
@@ -732,6 +799,12 @@ namespace PCGExBox3D
 			Recorder.Emplace(*OutTrajectories, Tracked, Groups);
 		}
 
+		TOptional<FPusher> Pusher;
+		if (InPushField)
+		{
+			Pusher.Emplace(*InPushField, Tracked, InSettings.NumWorkers);
+		}
+
 		const int32 StepsPerSecond = FMath::Max(InSettings.StepsPerSecond, 1);
 		const int32 SubSteps = FMath::Max(InSettings.SubSteps, 1);
 
@@ -751,8 +824,18 @@ namespace PCGExBox3D
 				return ESimulationResult::Cancelled;
 			}
 
+			if (Pusher)
+			{
+				Pusher->Update();
+			}
+
 			for (int32 Part = 0; Part < NumParts; Part++)
 			{
+				if (Pusher)
+				{
+					Pusher->Apply();
+				}
+
 				World.Step(TimeStep, SubSteps / NumParts);
 
 				if (InSettings.bTrackContacts || InSettings.bTrackImpacts)

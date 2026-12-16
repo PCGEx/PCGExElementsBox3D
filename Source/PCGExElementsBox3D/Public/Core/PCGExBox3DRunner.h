@@ -11,6 +11,7 @@
 
 struct FPCGContext;
 struct FPCGExContext;
+class UPCGExTensorFactoryData;
 
 namespace PCGExData
 {
@@ -25,6 +26,11 @@ namespace PCGExDetails
 {
 	template <typename T>
 	class TSettingValue;
+}
+
+namespace PCGExTensor
+{
+	class FTensorsHandler;
 }
 
 namespace PCGExMT
@@ -55,6 +61,12 @@ namespace PCGExBox3D
 
 		/** False if a setting reads something the points do not have. The output must exist. The details must outlive this. */
 		bool Init(const FPCGExBox3DBodyDetails& InBody, const FPCGExBox3DOutputDetails& InOutputs);
+
+		/** Makes tensors push the bodies. Before Read. False if a setting reads something the points do not have. */
+		bool InitTensors(FPCGExContext* InContext, const FPCGExBox3DTensorDetails& InDetails, const TArray<TObjectPtr<const UPCGExTensorFactoryData>>& InFactories);
+
+		/** See IPushField. Only after InitTensors. */
+		FVector GetAcceleration(int32 InIndex, const FTransform& InTransform) const;
 
 		/** Fills the bodies. Scopes can run in parallel. Leaves FBody::bFixed alone. */
 		void Read(const PCGExMT::FScope& Scope);
@@ -87,6 +99,11 @@ namespace PCGExBox3D
 		TSharedPtr<PCGExDetails::TSettingValue<FVector>> LockPosition;
 		TSharedPtr<PCGExDetails::TSettingValue<FVector>> LockRotation;
 		TSharedPtr<PCGExDetails::TSettingValue<bool>> StartAsleep;
+
+		/** All unset without tensors. */
+		TSharedPtr<PCGExTensor::FTensorsHandler> TensorsHandler;
+		TSharedPtr<PCGExDetails::TSettingValue<double>> Strength;
+		TArray<double> Strengths;
 
 #define PCGEX_BOX3D_DECLARE_WRITER(_NAME, _TYPE) TSharedPtr<PCGExData::TBuffer<_TYPE>> _NAME##Writer;
 		PCGEX_FOREACH_FIELD_BOX3D_OUTPUT(PCGEX_BOX3D_DECLARE_WRITER)
@@ -121,6 +138,12 @@ namespace PCGExBox3D
 
 		/** Makes the simulations record where points go. Call after Boot, before Start. False, with an error, if a setting cannot be used. The details must outlive this. */
 		bool RecordTrajectories(const FPCGExBox3DTrajectoryDetails& InDetails);
+
+		/** Reads the Tensors pin. Call after Boot. The details must outlive this. */
+		void UseTensors(const FPCGExBox3DTensorDetails& InDetails);
+
+		/** Once the points are initialized, and before they are read. False if they cannot be pushed as asked. Does nothing without tensors. */
+		bool InitTensors(FPointBodies& InInput) const;
 
 		void AddAssetDependencies() const;
 		void FinishCollision();
@@ -157,6 +180,9 @@ namespace PCGExBox3D
 		FColliderSources ColliderSources;
 		TUniquePtr<FCollisionResolver> Resolver;
 		bool bWriteCollisionSources = false;
+
+		const FPCGExBox3DTensorDetails* TensorDetails = nullptr;
+		TArray<TObjectPtr<const UPCGExTensorFactoryData>> TensorFactories;
 
 		/** Both null unless trajectories are recorded. */
 		const FPCGExBox3DTrajectoryDetails* TrajectoryDetails = nullptr;

@@ -89,6 +89,7 @@ bool FPCGExBox3DSimulateElement::Boot(FPCGExContext* InContext) const
 		return false;
 	}
 
+	Context->Runner->UseTensors(Settings->Tensors);
 	return !Settings->bWriteTrajectories || Context->Runner->RecordTrajectories(Settings->Trajectories);
 }
 
@@ -158,7 +159,7 @@ namespace PCGExBox3DSimulate
 		PCGEX_INIT_IO(PointDataFacade->Source, Settings->GetMainDataInitializationPolicy())
 
 		PointBodies = MakeShared<PCGExBox3D::FPointBodies>(PointDataFacade);
-		if (!PointBodies->Init(Settings->Body, Settings->Outputs))
+		if (!PointBodies->Init(Settings->Body, Settings->Outputs) || !Context->Runner->InitTensors(*PointBodies))
 		{
 			return false;
 		}

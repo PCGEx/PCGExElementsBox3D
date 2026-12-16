@@ -43,6 +43,7 @@ public class PCGExElementsBox3D : ModuleRules
 				"PCG",
 				"PCGExCollections",
 				"PCGExCore",
+				"PCGExElementsTensors",
 				"PCGExFilters",
 				"PCGExFoundations",
 				"PCGExGraphs",
