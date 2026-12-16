@@ -14,7 +14,7 @@ public class PCGExElementsBox3D : ModuleRules
 
 		// C++ only: Box3D repeats static function names across its C files.
 		UnityFileTypes = UnityFileType.Cpp;
-		bUseUnity = true;
+		bUseUnity = false; // PCGEx Minify: sources ship as merged translation units
 		MinSourceFilesForUnityBuildOverride = 4;
 		PrecompileForTargets = PrecompileTargetsType.Any;
 		ShortName = "PCGExBox3D";

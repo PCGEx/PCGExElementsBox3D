@@ -1,3 +1,9 @@
+<!-- minified-branch-notice -->
+> [!IMPORTANT]
+> **This is a minified branch, generated from [`5.8`](https://github.com/PCGEx/PCGExElementsBox3D/tree/5.8) at [`d344b70`](https://github.com/PCGEx/PCGExElementsBox3D/commit/d344b7060a6ab0c118a6c8a1c6b6918d9cb6871e).** Same code, with each module compiled as one file, which cuts build time and the size of the compiled plugin.
+>
+> Do not commit here: every generation overwrites this branch. Read, patch and open pull requests against `5.8`. Details: [Minified Source](https://pcgex.gitbook.io/pcgex/getting-started/installation/minified-source).
+
 ![UE 5.8](https://img.shields.io/badge/UE-5.8-darkgreen)
 
 <h1 align="center">PCGEx + Box3D</h1>
