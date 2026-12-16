@@ -139,7 +139,7 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DSimulationDetails
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Simulation", meta=(PCG_Overridable))
 	bool bStopWhenSettled = true;
 
-	/** Points slower than this can come to rest. All the points that touch or are connected must be, so one that jitters keeps the others awake: raise it if large piles or nets take too long to settle. At 0, only points that do not move at all can. */
+	/** Points slower than this can come to rest. Those that touch or are connected only do so together, and Ignore Jitter decides how many of them can still move. Raise it if large piles or nets take too long to settle. At 0, only points that do not move at all can, and Ignore Jitter does nothing. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Simulation", meta=(PCG_Overridable, ClampMin=0, Units="cm/s"))
 	double RestSpeed = 5;
 
