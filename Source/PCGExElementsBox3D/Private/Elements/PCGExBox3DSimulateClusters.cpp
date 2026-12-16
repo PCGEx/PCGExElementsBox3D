@@ -109,7 +109,14 @@ bool FPCGExBox3DSimulateClustersElement::Boot(FPCGExContext* InContext) const
 		Context, PCGExBox3DSimulateClusters::Labels::SourcePinnedFiltersLabel, Context->PinnedFilterFactories,
 		PCGExFactories::ClusterNodeFilters(), false);
 
+	PCGEX_VALIDATE_NAME_CONDITIONAL(Settings->bWriteBroken, Settings->BrokenAttributeName)
+	PCGEX_VALIDATE_NAME_CONDITIONAL(Settings->bWritePeakLoad, Settings->PeakLoadAttributeName)
+
 	Context->Runner = MakeShared<PCGExBox3D::FRunner>(Context);
+	if (Settings->bWritePeakLoad)
+	{
+		Context->Runner->TrackLinks();
+	}
 	return Context->Runner->Boot(Context->MainPoints.ToSharedRef(), Settings->Body, Settings->Colliders, Settings->Simulation, Settings->Outputs);
 }
 
@@ -167,6 +174,9 @@ bool FPCGExBox3DSimulateClustersElement::AdvanceWork(FPCGExContext* InContext, c
 
 namespace PCGExBox3DSimulateClusters
 {
+	// Newtons that a kilogram weighs.
+	constexpr double StandardGravity = 9.80665;
+
 	PCGExBox3D::ELinkType GetLinkType(const EPCGExBox3DEdgeType InType)
 	{
 		switch (InType)
@@ -175,6 +185,8 @@ namespace PCGExBox3DSimulateClusters
 			return PCGExBox3D::ELinkType::Rod;
 		case EPCGExBox3DEdgeType::Spring:
 			return PCGExBox3D::ELinkType::Spring;
+		case EPCGExBox3DEdgeType::Ball:
+			return PCGExBox3D::ELinkType::Ball;
 		default:
 			ensureMsgf(false, TEXT("Unknown edge type, using ropes."));
 			[[fallthrough]];
@@ -198,23 +210,18 @@ namespace PCGExBox3DSimulateClusters
 			return false;
 		}
 
-		const TSharedPtr<PCGExDetails::TSettingValue<double>> LengthScale = Settings->LengthScale.GetValueSetting();
-		if (!LengthScale->Init(EdgeDataFacade))
-		{
-			return false;
-		}
+		const bool bBall = Settings->EdgeType == EPCGExBox3DEdgeType::Ball;
+		const bool bSpring = Settings->EdgeType == EPCGExBox3DEdgeType::Spring;
 
-		TSharedPtr<PCGExDetails::TSettingValue<double>> Stiffness;
-		TSharedPtr<PCGExDetails::TSettingValue<double>> Damping;
-		if (Settings->EdgeType == EPCGExBox3DEdgeType::Spring)
-		{
-			Stiffness = Settings->Stiffness.GetValueSetting();
-			Damping = Settings->Damping.GetValueSetting();
-			if (!Stiffness->Init(EdgeDataFacade) || !Damping->Init(EdgeDataFacade))
-			{
-				return false;
-			}
-		}
+		// Settings that are hidden are not read: a leftover attribute name must not fail the node.
+#define PCGEX_BOX3D_INIT_EDGE_VALUE(_NAME, _CONDITION) \
+		TSharedPtr<PCGExDetails::TSettingValue<double>> _NAME; \
+		if (_CONDITION) { _NAME = Settings->_NAME.GetValueSetting(); if (!_NAME->Init(EdgeDataFacade)) { return false; } }
+		PCGEX_BOX3D_INIT_EDGE_VALUE(LengthScale, !bBall)
+		PCGEX_BOX3D_INIT_EDGE_VALUE(Stiffness, bSpring)
+		PCGEX_BOX3D_INIT_EDGE_VALUE(Damping, bSpring)
+		PCGEX_BOX3D_INIT_EDGE_VALUE(MaxLoad, Settings->bEdgesCanBreak)
+#undef PCGEX_BOX3D_INIT_EDGE_VALUE
 
 		TArray<PCGExBox3D::FBody>& Bodies = PointBodies->Bodies;
 
@@ -233,7 +240,18 @@ namespace PCGExBox3DSimulateClusters
 			Link.A = &Bodies[Edge.Start];
 			Link.B = &Bodies[Edge.End];
 			Link.Type = LinkType;
-			Link.Length = FVector::Dist(Link.A->Location, Link.B->Location) * LengthScale->Read(Edge.PointIndex);
+			if (bBall || Settings->EdgeAttachment == EPCGExBox3DEdgeAttachment::Bounds)
+			{
+				Link.AttachToBounds();
+			}
+
+			Link.Length = Link.GetAnchorDistance() * (LengthScale ? LengthScale->Read(Edge.PointIndex) : 1);
+			Link.MaxBend = Settings->MaxBend;
+			Link.MaxTwist = Settings->MaxTwist;
+			if (MaxLoad)
+			{
+				Link.MaxForce = MaxLoad->Read(Edge.PointIndex) * StandardGravity;
+			}
 			Link.bCollide = Settings->bConnectedPointsCollide;
 			if (Stiffness)
 			{
@@ -247,6 +265,35 @@ namespace PCGExBox3DSimulateClusters
 
 	void FProcessor::Write()
 	{
+		if (Settings->bWriteBroken || Settings->bWritePeakLoad)
+		{
+			TSharedPtr<PCGExData::TBuffer<bool>> BrokenWriter;
+			TSharedPtr<PCGExData::TBuffer<double>> PeakLoadWriter;
+			if (Settings->bWriteBroken)
+			{
+				BrokenWriter = EdgeDataFacade->GetWritable<bool>(Settings->BrokenAttributeName, false, true, PCGExData::EBufferInit::New);
+			}
+			if (Settings->bWritePeakLoad)
+			{
+				PeakLoadWriter = EdgeDataFacade->GetWritable<double>(Settings->PeakLoadAttributeName, 0, true, PCGExData::EBufferInit::New);
+			}
+
+			const TArray<PCGExGraphs::FEdge>& Edges = *Cluster->Edges;
+			for (int32 i = 0; i < Links.Num(); i++)
+			{
+				if (BrokenWriter)
+				{
+					BrokenWriter->SetValue(Edges[i].PointIndex, Links[i].bBroken);
+				}
+				if (PeakLoadWriter)
+				{
+					PeakLoadWriter->SetValue(Edges[i].PointIndex, Links[i].PeakForce / StandardGravity);
+				}
+			}
+
+			EdgeDataFacade->WriteFastest(TaskManager);
+		}
+
 		Cluster->WillModifyVtxPositions(true);
 		ForwardCluster();
 	}
@@ -306,10 +353,25 @@ namespace PCGExBox3DSimulateClusters
 				{
 					PointBodies->Bodies[Node.PointIndex].bEnabled = true;
 				}
-				PointBodies->Links.Append(MoveTemp(Processor->Links));
+				PointBodies->Links.Append(Processor->Links);
 			}
 		}
 		return PointBodies;
+	}
+
+	void FBatch::ReturnLinks()
+	{
+		int32 Start = 0;
+		for (int32 i = 0; i < Processors.Num(); i++)
+		{
+			if (Processors[i]->bIsProcessorValid)
+			{
+				for (PCGExBox3D::FLink& Link : GetProcessorRef<FProcessor>(i)->Links)
+				{
+					Link = PointBodies->Links[Start++];
+				}
+			}
+		}
 	}
 
 	void FBatch::CompleteWork()
@@ -322,6 +384,7 @@ namespace PCGExBox3DSimulateClusters
 		if (PointBodies)
 		{
 			(void)PointBodies->ApplyResults();
+			ReturnLinks();
 		}
 
 		TBatch<FProcessor>::Write();

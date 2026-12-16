@@ -113,18 +113,25 @@ namespace PCGExBox3D
 
 		/** Pulls and pushes the bodies towards Length. */
 		Spring,
+
+		/** The bodies share the point where their anchors are, and turn around it. Ignores Length. */
+		Ball,
 	};
 
-	/** Holds the locations of two bodies together. Both bodies stay free to rotate. */
+	/** Holds two bodies together by their anchors. */
 	struct FLink
 	{
 		/** In the groups given to Simulate. */
 		FBody* A = nullptr;
 		FBody* B = nullptr;
 
+		/** Where each body is held: offsets from its location in centimeters, along its own axes. */
+		FVector AnchorA = FVector::ZeroVector;
+		FVector AnchorB = FVector::ZeroVector;
+
 		ELinkType Type = ELinkType::Rope;
 
-		/** In centimeters. */
+		/** Between the anchors, in centimeters. */
 		double Length = 100;
 
 		/** Springs only. How many times per second the bodies would bounce. */
@@ -133,10 +140,36 @@ namespace PCGExBox3D
 		/** Springs only. 0 bounces forever, 1 comes back without bouncing. */
 		double Damping = 0.5;
 
+		/**
+		 * Ball only, in degrees: how far the bodies can bend away from the line between their starting locations, and turn around
+		 * it. 180 is free. Box3D cannot limit bending past 90, and a limited twist needs bending to stay below that.
+		 */
+		double MaxBend = 180;
+		double MaxTwist = 180;
+
+		/** The link breaks when it has to hold more than this, in newtons, on average over a step. 0 never breaks. */
+		double MaxForce = 0;
+
 		/** Whether the two bodies collide with each other. */
 		bool bCollide = false;
 
+		// Results.
+
+		bool bBroken = false;
+
+		/** The most it had to hold, in newtons, on average over a step. Needs FSimulationSettings::bTrackLinks, or a link that can break. 0 if its bodies started asleep and never woke up. */
+		double PeakForce = 0;
+
 		PCGEXELEMENTSBOX3D_API bool IsValid() const;
+
+		/**
+		 * Puts the anchors where the line between the two locations leaves the bounds of each body, or where the bounds meet if they
+		 * overlap. The anchors of a ball are both halfway between these.
+		 */
+		PCGEXELEMENTSBOX3D_API void AttachToBounds();
+
+		/** Between the anchors as the bodies are now. */
+		PCGEXELEMENTSBOX3D_API double GetAnchorDistance() const;
 	};
 
 	/** Everything the bodies can hit. It never moves, and can be shared by simulations running at the same time. */
@@ -174,6 +207,9 @@ namespace PCGExBox3D
 		bool bTrackContacts = false;
 		bool bTrackImpacts = false;
 
+		/** Fills FLink::PeakForce. Always on when a link can break. Slower, and the result can be slightly different. */
+		bool bTrackLinks = false;
+
 		/** Threads that can work on the simulation at the same time, the calling one included. Never changes the result. */
 		int32 NumWorkers = 1;
 	};
@@ -201,5 +237,5 @@ namespace PCGExBox3D
 		TConstArrayView<TArrayView<FBody>> Groups,
 		const FColliders& InColliders,
 		TFunctionRef<bool()> IsCancelled,
-		TConstArrayView<FLink> InLinks = {});
+		TArrayView<FLink> InOutLinks = {});
 }

@@ -19,6 +19,14 @@ enum class EPCGExBox3DEdgeType : uint8
 	Rope   = 0 UMETA(DisplayName = "Rope", ToolTip="The two points can get closer, but never further apart than the length of the edge."),
 	Rod    = 1 UMETA(DisplayName = "Rod", ToolTip="The two points always stay at the same distance."),
 	Spring = 2 UMETA(DisplayName = "Spring", ToolTip="The two points are pulled, or pushed, back to the length of the edge."),
+	Ball   = 3 UMETA(DisplayName = "Ball Joint", ToolTip="The two points turn around a point they share, halfway between their bounds. For chain links and bridge planks."),
+};
+
+UENUM()
+enum class EPCGExBox3DEdgeAttachment : uint8
+{
+	Location = 0 UMETA(DisplayName = "Location", ToolTip="Edges hold points by their location."),
+	Bounds   = 1 UMETA(DisplayName = "Bounds", ToolTip="Edges hold points where they leave their bounds, so that pulling on an edge also turns the points."),
 };
 
 UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural), Category="PCGEx|Box3D", meta=(Keywords = "physics rigid body joint rope cable chain net cloth bridge spring hang", PCGExNodeLibraryDoc="box3d/box3d-simulate-clusters"))
@@ -52,12 +60,24 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable))
 	EPCGExBox3DWorldScope WorldScope = EPCGExBox3DWorldScope::PerInput;
 
-	/** How edges hold their points together. Points can always turn freely. */
+	/** How edges hold their points together. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable))
 	EPCGExBox3DEdgeType EdgeType = EPCGExBox3DEdgeType::Rope;
 
-	/** Multiplies the starting distance between the two points to get the length of the edge. Above 1, ropes have slack and can sag. Read from the edges. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable))
+	/** Where edges hold their points. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable, EditCondition="EdgeType != EPCGExBox3DEdgeType::Ball", EditConditionHides))
+	EPCGExBox3DEdgeAttachment EdgeAttachment = EPCGExBox3DEdgeAttachment::Location;
+
+	/** How far two points can bend away from their starting line. Above 90 they bend freely, unless twisting is limited: they then stop at 90. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable, EditCondition="EdgeType == EPCGExBox3DEdgeType::Ball", EditConditionHides, ClampMin=0, ClampMax=180, Units="deg"))
+	double MaxBend = 180;
+
+	/** How far two points can turn around the line between them, either way. 180 is free. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable, EditCondition="EdgeType == EPCGExBox3DEdgeType::Ball", EditConditionHides, ClampMin=0, ClampMax=180, Units="deg"))
+	double MaxTwist = 10;
+
+	/** Multiplies the starting length of the edge. Above 1, ropes have slack and can sag. Read from the edges. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable, EditCondition="EdgeType != EPCGExBox3DEdgeType::Ball", EditConditionHides))
 	FPCGExInputShorthandSelectorDoubleAbs LengthScale = FPCGExInputShorthandSelectorDoubleAbs(FName("LengthScale"), 1.0);
 
 	/** How strong springs are: how many times per second the two points would bounce. Read from the edges. */
@@ -71,6 +91,14 @@ public:
 	/** Whether two points connected by an edge collide with each other. Leave off when connected points overlap. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable))
 	bool bConnectedPointsCollide = false;
+
+	/** Edges break when they have to hold too much. They stay in the clusters: write Broken, and remove them with Cluster : Refine. Slower. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable))
+	bool bEdgesCanBreak = false;
+
+	/** The weight an edge can hold before it breaks, in kilograms. 0 never breaks. Sudden pulls count for much more than what hangs still: write Peak Load to see what edges go through. Read from the edges. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable, EditCondition="bEdgesCanBreak", EditConditionHides))
+	FPCGExInputShorthandSelectorDoubleAbs MaxLoad = FPCGExInputShorthandSelectorDoubleAbs(FName("MaxLoad"), 100.0);
 
 	/** What the points are made of. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))
@@ -87,6 +115,22 @@ public:
 	/** What to write on the points. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))
 	FPCGExBox3DOutputDetails Outputs;
+
+	/** Write whether each edge broke. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs|Edges", meta=(PCG_NotOverridable, InlineEditConditionToggle))
+	bool bWriteBroken = false;
+
+	/** Name of the 'bool' attribute, on the edges, that tells whether the edge broke. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs|Edges", meta=(DisplayName="Broken", PCG_Overridable, EditCondition="bWriteBroken"))
+	FName BrokenAttributeName = FName("Broken");
+
+	/** Write the most each edge had to hold. Slower, and unless edges can break already, the points can end up slightly elsewhere. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs|Edges", meta=(PCG_NotOverridable, InlineEditConditionToggle))
+	bool bWritePeakLoad = false;
+
+	/** Name of the 'double' attribute, on the edges, to write the heaviest weight the edge had to hold to, in kilograms, sudden pulls included. Slower, and unless edges can break already, the points can end up slightly elsewhere. 0 if the edge started asleep and never woke up. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Outputs|Edges", meta=(DisplayName="Peak Load", PCG_Overridable, EditCondition="bWritePeakLoad"))
+	FName PeakLoadAttributeName = FName("PeakLoad");
 };
 
 struct FPCGExBox3DSimulateClustersContext final : FPCGExClustersProcessorContext
@@ -132,7 +176,7 @@ namespace PCGExBox3DSimulateClusters
 		/** Of the batch. This processor only touches the points of its own cluster. */
 		TSharedPtr<PCGExBox3D::FPointBodies> PointBodies;
 
-		/** Edges of this cluster, to be handed over to PointBodies in the order of the processors. */
+		/** Same order as the edges of the cluster. Handed over to PointBodies in the order of the processors, and back for Write. */
 		TArray<PCGExBox3D::FLink> Links;
 
 		FProcessor(const TSharedRef<PCGExData::FFacade>& InVtxDataFacade, const TSharedRef<PCGExData::FFacade>& InEdgeDataFacade)
@@ -148,6 +192,9 @@ namespace PCGExBox3DSimulateClusters
 	class FBatch final : public PCGExClusterMT::TBatch<FProcessor>
 	{
 		TSharedPtr<PCGExBox3D::FPointBodies> PointBodies;
+
+		/** Gives the links, and their results, back to the clusters they came from. */
+		void ReturnLinks();
 
 	public:
 		FBatch(FPCGExContext* InContext, const TSharedRef<PCGExData::FPointIO>& InVtx, TArrayView<TSharedRef<PCGExData::FPointIO>> InEdges)

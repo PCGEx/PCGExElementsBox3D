@@ -110,6 +110,9 @@ namespace PCGExBox3D
 			const FPCGExBox3DOutputDetails& InOutputs,
 			bool bTrackContacts = false);
 
+		/** Makes the simulations fill FLink::PeakForce. Call before Start. */
+		void TrackLinks() { SimulationSettings.bTrackLinks = true; }
+
 		void AddAssetDependencies() const;
 		void CaptureMeshes();
 

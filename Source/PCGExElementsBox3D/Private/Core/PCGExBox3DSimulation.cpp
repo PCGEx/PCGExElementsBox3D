@@ -21,6 +21,9 @@ namespace PCGExBox3D
 		// In Hertz. Out of reach: the sub step rate is what limits it.
 		constexpr float MaxLinkStiffness = 100000;
 
+		// Box3D cannot limit twisting past this, in degrees.
+		constexpr double MaxBallTwist = 178;
+
 		// Slower impacts are not reported, in cm/s.
 		constexpr double MinImpactSpeed = 10;
 
@@ -194,14 +197,48 @@ namespace PCGExBox3D
 			}
 		}
 
-		void AddLink(const b3WorldId WorldId, const FLink& InLink, const b3BodyId A, const b3BodyId B)
+		void SetupLink(b3JointDef& Def, FLink& InLink, const b3BodyId A, const b3BodyId B)
 		{
-			b3DistanceJointDef Def = b3DefaultDistanceJointDef();
-			Def.base.bodyIdA = A;
-			Def.base.bodyIdB = B;
-			Def.base.collideConnected = InLink.bCollide;
+			Def.bodyIdA = A;
+			Def.bodyIdB = B;
+			Def.localFrameA.p = Convert::Vector(InLink.AnchorA);
+			Def.localFrameB.p = Convert::Vector(InLink.AnchorB);
+			Def.collideConnected = InLink.bCollide;
 			// Box3D lowers this to a quarter of the sub step rate, so more sub steps make links stretch less.
-			Def.base.constraintHertz = MaxLinkStiffness;
+			Def.constraintHertz = MaxLinkStiffness;
+		}
+
+		b3JointId AddBall(const b3WorldId WorldId, FLink& InLink, const b3BodyId A, const b3BodyId B)
+		{
+			b3SphericalJointDef Def = b3DefaultSphericalJointDef();
+			SetupLink(Def.base, InLink, A, B);
+
+			// Bending and twisting are measured from the Z axis of the joint: put it along the link.
+			const FVector Axis = (InLink.B->Location - InLink.A->Location).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+			const FQuat Frame = FQuat::FindBetweenNormals(FVector::UpVector, Axis);
+			Def.base.localFrameA.q = Convert::Rotation((InLink.A->Rotation.GetNormalized().Inverse() * Frame).GetNormalized());
+			Def.base.localFrameB.q = Convert::Rotation((InLink.B->Rotation.GetNormalized().Inverse() * Frame).GetNormalized());
+
+			Def.enableTwistLimit = InLink.MaxTwist < 180;
+			Def.upperTwistAngle = static_cast<float>(FMath::DegreesToRadians(FMath::Clamp(InLink.MaxTwist, 0.0, MaxBallTwist)));
+			Def.lowerTwistAngle = -Def.upperTwistAngle;
+
+			// Box3D's twist limit is undefined when the bodies are folded back on each other.
+			Def.enableConeLimit = InLink.MaxBend < 90 || Def.enableTwistLimit;
+			Def.coneAngle = static_cast<float>(FMath::DegreesToRadians(FMath::Clamp(InLink.MaxBend, 0.0, 90.0)));
+
+			return b3CreateSphericalJoint(WorldId, &Def);
+		}
+
+		b3JointId AddLink(const b3WorldId WorldId, FLink& InLink, const b3BodyId A, const b3BodyId B)
+		{
+			if (InLink.Type == ELinkType::Ball)
+			{
+				return AddBall(WorldId, InLink, A, B);
+			}
+
+			b3DistanceJointDef Def = b3DefaultDistanceJointDef();
+			SetupLink(Def.base, InLink, A, B);
 			Def.length = static_cast<float>(FMath::Max(InLink.Length, MinLinkLength) * Convert::ToMeters);
 
 			switch (InLink.Type)
@@ -228,19 +265,33 @@ namespace PCGExBox3D
 				break;
 			}
 
-			b3CreateDistanceJoint(WorldId, &Def);
+			return b3CreateDistanceJoint(WorldId, &Def);
 		}
 
 		/** Adds the links whose two bodies are in the world, once each. */
 		struct FLinker
 		{
-			TConstArrayView<FLink> Links;
+			struct FResult
+			{
+				b3JointId Id = b3_nullJointId;
+				bool bBroken = false;
+
+				/** Of the sub steps since the last EndStep. */
+				double SumForce = 0;
+				double PeakForce = 0;
+			};
+
+			TArrayView<FLink> Links;
 			TMap<const FBody*, const FTracked*> Bodies;
 			TBitArray<> Added;
 
-			FLinker(const TConstArrayView<FLink> InLinks, const TArray<FTracked>& Tracked)
+			/** Kept apart from the links, so that cancelling leaves them alone. */
+			TArray<FResult> Results;
+
+			FLinker(const TArrayView<FLink> InLinks, const TArray<FTracked>& Tracked)
 				: Links(InLinks), Added(false, InLinks.Num())
 			{
+				Results.SetNum(Links.Num());
 				if (!Links.IsEmpty())
 				{
 					Bodies.Reserve(Tracked.Num());
@@ -267,9 +318,54 @@ namespace PCGExBox3D
 						Added[i] = true;
 						if (!(Links[i].A->bFixed && Links[i].B->bFixed))
 						{
-							AddLink(WorldId, Links[i], (*A)->Id, (*B)->Id);
+							Results[i].Id = AddLink(WorldId, Links[i], (*A)->Id, (*B)->Id);
 						}
 					}
+				}
+			}
+
+			/** Call after each sub step. */
+			void AddForces()
+			{
+				for (FResult& Result : Results)
+				{
+					if (B3_IS_NON_NULL(Result.Id))
+					{
+						Result.SumForce += b3Length(b3Joint_GetConstraintForce(Result.Id));
+					}
+				}
+			}
+
+			/** Breaks the links that had to hold too much during the last step. */
+			void EndStep(const int32 NumSubSteps)
+			{
+				for (int32 i = 0; i < Results.Num(); i++)
+				{
+					FResult& Result = Results[i];
+					if (B3_IS_NULL(Result.Id))
+					{
+						continue;
+					}
+
+					const double Force = Result.SumForce / NumSubSteps;
+					Result.SumForce = 0;
+					Result.PeakForce = FMath::Max(Result.PeakForce, Force);
+
+					if (Links[i].MaxForce > 0 && Force > Links[i].MaxForce)
+					{
+						Result.bBroken = true;
+						b3DestroyJoint(Result.Id, /*wakeAttached=*/true);
+						Result.Id = b3_nullJointId;
+					}
+				}
+			}
+
+			void Finish()
+			{
+				for (int32 i = 0; i < Links.Num(); i++)
+				{
+					Links[i].bBroken = Results[i].bBroken;
+					Links[i].PeakForce = Results[i].PeakForce;
 				}
 			}
 		};
@@ -391,7 +487,54 @@ namespace PCGExBox3D
 
 	bool FLink::IsValid() const
 	{
-		return A && B && A != B && FMath::IsFinite(Length) && FMath::IsFinite(Stiffness) && FMath::IsFinite(Damping);
+		return A && B && A != B && !AnchorA.ContainsNaN() && !AnchorB.ContainsNaN()
+			&& FMath::IsFinite(Length) && FMath::IsFinite(Stiffness) && FMath::IsFinite(Damping)
+			&& FMath::IsFinite(MaxBend) && FMath::IsFinite(MaxTwist) && FMath::IsFinite(MaxForce);
+	}
+
+	void FLink::AttachToBounds()
+	{
+		const FVector Line = B->Location - A->Location;
+		const double Distance = Line.Size();
+		if (Distance < UE_KINDA_SMALL_NUMBER)
+		{
+			return;
+		}
+		const FVector Direction = Line / Distance;
+
+		// How far along the line a body goes. 0 if its location is outside of its own bounds.
+		auto GetReach = [Distance](const FBody& Body, const FVector& InDirection)
+		{
+			const FVector Local = Body.Rotation.GetNormalized().UnrotateVector(InDirection);
+			double Reach = Distance;
+			for (int32 Axis = 0; Axis < 3; Axis++)
+			{
+				if (FMath::Abs(Body.Center[Axis]) > Body.HalfSize[Axis])
+				{
+					return 0.0;
+				}
+				if (FMath::Abs(Local[Axis]) > UE_SMALL_NUMBER)
+				{
+					Reach = FMath::Min(Reach, (Body.HalfSize[Axis] + FMath::Sign(Local[Axis]) * Body.Center[Axis]) / FMath::Abs(Local[Axis]));
+				}
+			}
+			return Reach;
+		};
+
+		double FromA = GetReach(*A, Direction);
+		double ToB = Distance - GetReach(*B, -Direction);
+		if (FromA > ToB || Type == ELinkType::Ball)
+		{
+			FromA = ToB = (FromA + ToB) * 0.5;
+		}
+
+		AnchorA = A->Rotation.GetNormalized().UnrotateVector(Direction * FromA);
+		AnchorB = B->Rotation.GetNormalized().UnrotateVector(Direction * (ToB - Distance));
+	}
+
+	double FLink::GetAnchorDistance() const
+	{
+		return FVector::Dist(A->Location + A->Rotation.GetNormalized().RotateVector(AnchorA), B->Location + B->Rotation.GetNormalized().RotateVector(AnchorB));
 	}
 
 #pragma endregion
@@ -401,7 +544,7 @@ namespace PCGExBox3D
 		const TConstArrayView<TArrayView<FBody>> Groups,
 		const FColliders& InColliders,
 		const TFunctionRef<bool()> IsCancelled,
-		const TConstArrayView<FLink> InLinks)
+		const TArrayView<FLink> InOutLinks)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGExBox3D::Simulate);
 
@@ -441,7 +584,7 @@ namespace PCGExBox3D
 		AddColliders(World.GetId(), InColliders);
 
 		// Tracked must not grow from here: the bodies point into it.
-		FLinker Linker(InLinks, Tracked);
+		FLinker Linker(InOutLinks, Tracked);
 		AddBodiesAtRest(World, Tracked, Linker, InSettings);
 		for (FTracked& Body : Tracked)
 		{
@@ -453,8 +596,14 @@ namespace PCGExBox3D
 		Linker.Add(World.GetId());
 
 		const int32 StepsPerSecond = FMath::Max(InSettings.StepsPerSecond, 1);
-		const float TimeStep = 1.0f / static_cast<float>(StepsPerSecond);
 		const int32 SubSteps = FMath::Max(InSettings.SubSteps, 1);
+
+		// Box3D only tells what a joint held during the last sub step, which misses sudden pulls. To measure them, every sub step
+		// becomes a step of its own for Box3D.
+		const bool bMeasureLinks = !InOutLinks.IsEmpty()
+			&& (InSettings.bTrackLinks || InOutLinks.ContainsByPredicate([](const FLink& Link) { return Link.MaxForce > 0; }));
+		const int32 NumParts = bMeasureLinks ? SubSteps : 1;
+		const float TimeStep = 1.0f / static_cast<float>(StepsPerSecond * NumParts);
 		const int64 NumSteps = FMath::CeilToInt64(FMath::Max(InSettings.MaxDuration, 0.0) * StepsPerSecond);
 
 		for (int64 Step = 0; Step < NumSteps; ++Step)
@@ -464,14 +613,25 @@ namespace PCGExBox3D
 				return ESimulationResult::Cancelled;
 			}
 
-			World.Step(TimeStep, SubSteps);
-
-			if (InSettings.bTrackContacts || InSettings.bTrackImpacts)
+			for (int32 Part = 0; Part < NumParts; Part++)
 			{
-				TrackContacts(World.GetId());
-			}
+				World.Step(TimeStep, SubSteps / NumParts);
 
-			TrackSettling(World.GetId(), static_cast<double>(Step + 1) / StepsPerSecond);
+				if (InSettings.bTrackContacts || InSettings.bTrackImpacts)
+				{
+					TrackContacts(World.GetId());
+				}
+
+				TrackSettling(World.GetId(), static_cast<double>(Step + 1) / StepsPerSecond);
+				if (bMeasureLinks)
+				{
+					Linker.AddForces();
+				}
+			}
+			if (bMeasureLinks)
+			{
+				Linker.EndStep(NumParts);
+			}
 
 			if (InSettings.bStopWhenSettled && b3World_GetAwakeBodyCount(World.GetId()) == 0)
 			{
@@ -502,6 +662,7 @@ namespace PCGExBox3D
 			Body.bRestsOnCollider = Body.bRestsOnBody = false;
 			FindSupport(Result, Up, Contacts);
 		}
+		Linker.Finish();
 
 		return ESimulationResult::Success;
 	}

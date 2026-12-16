@@ -410,6 +410,15 @@ namespace PCGExBox3D
 			LogPCGEx, Verbose, TEXT("Box3D : Simulate : %d points and %d links on %d threads in %.1f ms."),
 			NumLocalBodies, Links.Num(), LocalSettings.NumWorkers, (FPlatformTime::Seconds() - StartTime) * 1000);
 
+		int32 NumCopied = 0;
+		for (const TSharedRef<FPointBodies>& Input : InInputs)
+		{
+			for (FLink& Link : Input->Links)
+			{
+				Link = Links[NumCopied++];
+			}
+		}
+
 		int32 NumEscaped = 0;
 		for (const TArrayView<FBody>& Group : Groups)
 		{
