@@ -13,7 +13,8 @@
 
 struct FPCGPinProperties;
 
-// Settings shared by the Box3D nodes. Show them with ShowOnlyInnerProperties: each setting has its own category.
+// Settings shared by the Box3D nodes. Optional features are a collapsed struct, gated by a toggle or a pin of the node. The others are shown
+// with ShowOnlyInnerProperties: each of their settings has its own category.
 
 UENUM()
 enum class EPCGExBox3DWorldScope : uint8
@@ -147,14 +148,17 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DTensorDetails
 	{
 		// How strong a tensor is matters here, not only where it points.
 		Sampling.bNormalize = false;
+
+		// Once normalized, Strength alone decides.
+		Sampling.Size.Constant = 1;
 	}
 
 	/** Acceleration given by a tensor of length 1, in cm/s2. 980 pushes as hard as gravity, 0 does not push, and negative values pull the other way. Heavy and light points are pushed alike. Points that are at rest only move again when something touches them. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Tensors", meta=(PCG_Overridable))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable))
 	FPCGExInputShorthandSelectorDouble Strength = FPCGExInputShorthandSelectorDouble(FName("Strength"), 980.0);
 
 	/** How tensors are read. Several tensors are blended by weight, they do not add up. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Tensors", meta=(PCG_Overridable, DisplayName="Tensor Sampling Settings"))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, DisplayName="Tensor Sampling Settings"))
 	FPCGExTensorHandlerDetails Sampling;
 };
 
@@ -279,35 +283,35 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DTrajectoryDetails
 	GENERATED_BODY()
 
 	/** Distance between two points of a path. The start, the end and every impact are always there. Smaller follows bounces more closely, and makes more points. At 0, there is one for every simulation step. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_Overridable, ClampMin=0, Units="cm"))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ClampMin=0, Units="cm"))
 	double Spacing = 50;
 
 	/** Points that travelled less than this get no path. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_Overridable, ClampMin=0, Units="cm"))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ClampMin=0, Units="cm"))
 	double MinLength = 1;
 
 	/** Write when the point was there. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_NotOverridable, InlineEditConditionToggle))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_NotOverridable, InlineEditConditionToggle))
 	bool bWriteTime = true;
 
 	/** Name of the 'double' attribute, on the paths, to write the simulated time to, in seconds. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(DisplayName="Time", PCG_Overridable, EditCondition="bWriteTime"))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(DisplayName="Time", PCG_Overridable, EditCondition="bWriteTime"))
 	FName TimeAttributeName = FName("Time");
 
 	/** Write how fast the point was. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_NotOverridable, InlineEditConditionToggle))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_NotOverridable, InlineEditConditionToggle))
 	bool bWriteSpeed = true;
 
 	/** Name of the 'double' attribute, on the paths, to write the speed to, in cm/s. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(DisplayName="Speed", PCG_Overridable, EditCondition="bWriteSpeed"))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(DisplayName="Speed", PCG_Overridable, EditCondition="bWriteSpeed"))
 	FName SpeedAttributeName = FName("Speed");
 
 	/** Write where the point hit something, and how hard. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_NotOverridable, InlineEditConditionToggle))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_NotOverridable, InlineEditConditionToggle))
 	bool bWriteImpact = true;
 
 	/** Name of the 'double' attribute, on the paths, to write the speed of the impact to, in cm/s. 0 where nothing was hit at more than 10 cm/s. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(DisplayName="Impact", PCG_Overridable, EditCondition="bWriteImpact"))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(DisplayName="Impact", PCG_Overridable, EditCondition="bWriteImpact"))
 	FName ImpactAttributeName = FName("Impact");
 
 	/** False, with an error, if a value or an attribute name cannot be used. */
@@ -320,6 +324,11 @@ namespace PCGExBox3D
 	{
 		const FName SourceCollidersLabel = FName("Colliders");
 		const FName OutputTrajectoriesLabel = FName("Trajectories");
+	}
+
+	namespace Colors
+	{
+		const FLinearColor Node = FLinearColor(1.0f, 0.053613f, 0.0f, 1.0f);
 	}
 
 	/** The Map, Colliders and Tensors pins. */

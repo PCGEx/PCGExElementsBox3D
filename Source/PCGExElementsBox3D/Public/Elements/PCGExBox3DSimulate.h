@@ -22,7 +22,7 @@ public:
 
 	virtual FLinearColor GetNodeTitleColor() const override
 	{
-		return PCGEX_NODE_COLOR_OPTIN_NAME(Transform);
+		return PCGExBox3D::Colors::Node;
 	}
 
 	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
@@ -59,8 +59,8 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))
 	FPCGExBox3DColliderDetails Colliders;
 
-	/** How the tensors push the points. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))
+	/** How tensors push the points. Only used when the Tensors pin is connected. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable))
 	FPCGExBox3DTensorDetails Tensors;
 
 	/** How the simulation runs. */
@@ -88,10 +88,11 @@ public:
 	FPCGExBox3DOutputDetails Outputs;
 
 	/** Also output the path each point followed, one data per point. The points end up in the same place either way. Pruned points have no path. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_NotOverridable))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_NotOverridable, InlineEditConditionToggle))
 	bool bWriteTrajectories = false;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties, EditCondition="bWriteTrajectories", EditConditionHides))
+	/** Also output the path each point followed, one data per point. The points end up in the same place either way. Pruned points have no path. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, DisplayName="Write Trajectories", EditCondition="bWriteTrajectories"))
 	FPCGExBox3DTrajectoryDetails Trajectories;
 
 	bool WantsPruning() const { return bPruneUnsettled || bPruneUntouched || bPruneByDistance; }

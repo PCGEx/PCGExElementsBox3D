@@ -41,6 +41,11 @@ public:
 #if WITH_EDITOR
 	PCGEX_NODE_INFOS(Box3DSimulateClusters, "Box3D : Simulate Clusters", "Runs a rigid body simulation on clusters, whose edges hold the points together, and moves the points where they end up.");
 
+	virtual FLinearColor GetNodeTitleColor() const override
+	{
+		return PCGExBox3D::Colors::Node;
+	}
+
 	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
 #endif
 
@@ -96,12 +101,12 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable))
 	bool bConnectedPointsCollide = false;
 
-	/** Edges break when they have to hold too much. They stay in the clusters: write Broken, and remove them with Cluster : Refine. Slower. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable))
+	/** Edges break when they have to hold too much. Slower. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable, InlineEditConditionToggle))
 	bool bEdgesCanBreak = false;
 
-	/** The weight an edge can hold before it breaks, in kilograms. 0 never breaks. Sudden pulls count for much more than what hangs still: write Peak Load to see what edges go through. Read from the edges. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable, EditCondition="bEdgesCanBreak", EditConditionHides))
+	/** Edges break when they have to hold more than this, in kilograms. 0 never breaks. Sudden pulls count for much more than what hangs still: write Peak Load to see what edges go through. Broken edges stay in the clusters: write Broken, and remove them with Cluster : Refine. Read from the edges. Slower. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Edges", meta=(PCG_Overridable, EditCondition="bEdgesCanBreak"))
 	FPCGExInputShorthandSelectorDoubleAbs MaxLoad = FPCGExInputShorthandSelectorDoubleAbs(FName("MaxLoad"), 100.0);
 
 	/** Where points find their collision. */
@@ -116,8 +121,8 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))
 	FPCGExBox3DColliderDetails Colliders;
 
-	/** How the tensors push the points. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties))
+	/** How tensors push the points. Only used when the Tensors pin is connected. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable))
 	FPCGExBox3DTensorDetails Tensors;
 
 	/** How the simulation runs. */
@@ -145,10 +150,11 @@ public:
 	FName PeakLoadAttributeName = FName("PeakLoad");
 
 	/** Also output the path each vtx followed, one data per vtx. The vtx end up in the same place either way. Pinned vtx have no path. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Trajectories", meta=(PCG_NotOverridable))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_NotOverridable, InlineEditConditionToggle))
 	bool bWriteTrajectories = false;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, ShowOnlyInnerProperties, EditCondition="bWriteTrajectories", EditConditionHides))
+	/** Also output the path each vtx followed, one data per vtx. The vtx end up in the same place either way. Pinned vtx have no path. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, DisplayName="Write Trajectories", EditCondition="bWriteTrajectories"))
 	FPCGExBox3DTrajectoryDetails Trajectories;
 };
 
