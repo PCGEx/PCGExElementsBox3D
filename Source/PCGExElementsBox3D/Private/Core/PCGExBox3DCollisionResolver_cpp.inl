@@ -79,6 +79,33 @@ namespace PCGExBox3D
 			return OutValues.Num() == InPoints->GetNum();
 		}
 
+		/**
+		 * Whether each point wants complex collision. OutValues stays empty when they all want bConstant: without the attribute, the
+		 * constant is used, as for any attribute a data is free not to have.
+		 */
+		bool ReadComplex(const FPCGExBox3DCollisionSource& InSource, const TSharedRef<PCGExData::FPointIO>& InPoints, TArray<bool>& OutValues)
+		{
+			const FPCGExInputShorthandSelectorBoolean& Setting = InSource.UseComplexCollision;
+			if (Setting.Input == EPCGExInputValueType::Attribute)
+			{
+				const TSharedPtr<PCGExData::TAttributeBroadcaster<bool>> Reader = MakeShared<PCGExData::TAttributeBroadcaster<bool>>();
+				const bool bIsAttribute = Setting.Attribute.GetSelection() == EPCGAttributePropertySelection::Attribute;
+				const FName Name = bIsAttribute ? FindAttribute(InPoints->GetIn(), Setting.Attribute.GetAttributeName()) : NAME_None;
+				if (bIsAttribute ? !Name.IsNone() && Reader->Prepare(Name, InPoints) : Reader->Prepare(Setting.Attribute, InPoints))
+				{
+					bool Min = false;
+					bool Max = false;
+					Reader->GrabAndDump(OutValues, false, Min, Max);
+					if (OutValues.Num() == InPoints->GetNum())
+					{
+						return false;
+					}
+					OutValues.Reset();
+				}
+			}
+			return Setting.Constant;
+		}
+
 		/** Empty for a value that says nothing. Name attributes say None when they were never set. */
 		bool IsEmptyShape(const FString& InValue)
 		{
@@ -173,14 +200,14 @@ namespace PCGExBox3D
 		}
 	}
 
-	int32 FCollisionResolver::Register(const EKind InKind, const FSoftObjectPath& InPath, const bool bInMoving, const int32 InActorSource)
+	int32 FCollisionResolver::Register(const EKind InKind, const FSoftObjectPath& InPath, const bool bInMoving, const bool bInComplex, const int32 InActorSource)
 	{
-		const uint32 Hash = HashCombineFast(HashCombineFast(GetTypeHash(InPath), static_cast<uint32>(InKind)), HashCombineFast(bInMoving ? 1 : 0, GetTypeHash(InActorSource)));
+		const uint32 Hash = HashCombineFast(HashCombineFast(GetTypeHash(InPath), static_cast<uint32>(InKind)), HashCombineFast((bInMoving ? 1 : 0) | (bInComplex ? 2 : 0), GetTypeHash(InActorSource)));
 		TArray<int32>& Candidates = EntriesByHash.FindOrAdd(Hash);
 		for (const int32 Candidate : Candidates)
 		{
 			const FEntry& Entry = Entries[Candidate];
-			if (Entry.Kind == InKind && Entry.bMoving == bInMoving && Entry.ActorSource == InActorSource && Entry.Path == InPath)
+			if (Entry.Kind == InKind && Entry.bMoving == bInMoving && Entry.bComplex == bInComplex && Entry.ActorSource == InActorSource && Entry.Path == InPath)
 			{
 				return Candidate;
 			}
@@ -191,6 +218,7 @@ namespace PCGExBox3D
 		Entry.Kind = InKind;
 		Entry.Path = InPath;
 		Entry.bMoving = bInMoving;
+		Entry.bComplex = bInComplex;
 		Entry.ActorSource = InActorSource;
 		Candidates.Add(Index);
 
@@ -302,6 +330,11 @@ namespace PCGExBox3D
 		const TSharedRef<PCGExData::FPointIO> Points = InInput.Points.ToSharedRef();
 		const bool bMoving = !InInput.bColliders;
 
+		// Only colliders can be made of triangles.
+		TArray<bool> ComplexValues;
+		const bool bAllComplex = InInput.bColliders && Source.CanUseComplexCollision() && CollisionResolver::ReadComplex(Source, Points, ComplexValues);
+		auto IsComplex = [&](const int32 Point) { return ComplexValues.IsEmpty() ? bAllComplex : ComplexValues[Point]; };
+
 		// Keeps the points that GetCollision finds nothing for.
 		auto Assign = [&](auto&& GetCollision)
 		{
@@ -332,7 +365,7 @@ namespace PCGExBox3D
 				return;
 			}
 
-			TMap<FSoftObjectPath, int32> Known;
+			TMap<FSoftObjectPath, int32> Known[2];
 			Assign([&](const int32 Point, FPointCollision& OutCollision)
 			{
 				const FSoftObjectPath& Path = Paths[Point];
@@ -340,8 +373,9 @@ namespace PCGExBox3D
 				{
 					return false;
 				}
-				const int32* Existing = Known.Find(Path);
-				OutCollision.Geometry = Existing ? *Existing : Known.Add(Path, Register(Kind, Path, bMoving, ActorSource));
+				const bool bComplex = IsComplex(Point);
+				const int32* Existing = Known[bComplex].Find(Path);
+				OutCollision.Geometry = Existing ? *Existing : Known[bComplex].Add(Path, Register(Kind, Path, bMoving, bComplex, ActorSource));
 				return true;
 			});
 		};
@@ -386,9 +420,10 @@ namespace PCGExBox3D
 				}
 
 				enum class EPick : uint8 { Mesh, Other, Unmapped };
-				TMap<int64, TPair<EPick, int32>> Known;
-				auto Find = [&](const int64 Hash)
+				TMap<int64, TPair<EPick, int32>> KnownPicks[2];
+				auto Find = [&](const int64 Hash, const bool bComplex)
 				{
+					TMap<int64, TPair<EPick, int32>>& Known = KnownPicks[bComplex];
 					if (const TPair<EPick, int32>* Existing = Known.Find(Hash))
 					{
 						return *Existing;
@@ -403,7 +438,7 @@ namespace PCGExBox3D
 						if (bIsMesh && Pick.Entry->Staging.Path.IsValid())
 						{
 							Found.Key = EPick::Mesh;
-							Found.Value = Register(EKind::StaticMesh, Pick.Entry->Staging.Path, bMoving);
+							Found.Value = Register(EKind::StaticMesh, Pick.Entry->Staging.Path, bMoving, bComplex);
 						}
 					}
 					return Known.Add(Hash, Found);
@@ -418,7 +453,7 @@ namespace PCGExBox3D
 						{
 							continue;
 						}
-						const TPair<EPick, int32> Found = Find(Hashes[Point]);
+						const TPair<EPick, int32> Found = Find(Hashes[Point], IsComplex(Point));
 						NumOtherEntries += Found.Key == EPick::Other;
 						NumUnmapped += Found.Key == EPick::Unmapped;
 						if (Found.Key == EPick::Mesh)
@@ -469,7 +504,9 @@ namespace PCGExBox3D
 
 	TSharedPtr<const FGeometrySource> FCollisionResolver::Capture(const FEntry& InEntry) const
 	{
-		const ECollisionPreference Preference = InEntry.bMoving ? ECollisionPreference::Moving : ECollisionPreference::Simple;
+		const ECollisionPreference Preference = InEntry.bMoving
+			? ECollisionPreference::Moving
+			: InEntry.bComplex ? ECollisionPreference::Complex : ECollisionPreference::Simple;
 		TSharedPtr<FGeometrySource> Result = MakeShared<FGeometrySource>();
 
 		if (InEntry.Kind == EKind::Compound)

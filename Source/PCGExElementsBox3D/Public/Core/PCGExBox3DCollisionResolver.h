@@ -101,6 +101,9 @@ namespace PCGExBox3D
 			/** Moving bodies and colliders get different geometry out of the same thing. */
 			bool bMoving = false;
 
+			/** Colliders only: triangles before simple collision. */
+			bool bComplex = false;
+
 			/** Compounds only. */
 			TArray<int32> Parts;
 
@@ -130,7 +133,7 @@ namespace PCGExBox3D
 		/** Keeps in InOutPending the points without a value. */
 		void ReadSource(FInput& InInput, int32 InMatch, TArray<int32>& InOutPending);
 
-		int32 Register(EKind InKind, const FSoftObjectPath& InPath, bool bInMoving, int32 InActorSource = INDEX_NONE);
+		int32 Register(EKind InKind, const FSoftObjectPath& InPath, bool bInMoving, bool bInComplex, int32 InActorSource = INDEX_NONE);
 		int32 RegisterCompound(TArray<int32>&& InParts, bool bInMoving);
 
 		/** Null if it has no collision, or does not exist. */
