@@ -51,6 +51,11 @@ bool FPCGExBox3DCollisionSource::IsUsedFor(const bool bColliders) const
 	}
 }
 
+bool FPCGExBox3DCollisionSource::CanUseComplexCollision() const
+{
+	return Type == EPCGExBox3DSourceType::Staged || Type == EPCGExBox3DSourceType::MeshPath || Type == EPCGExBox3DSourceType::Actor;
+}
+
 bool FPCGExBox3DCollisionDetails::HasStagedSource() const
 {
 	return Sources.ContainsByPredicate([](const FPCGExBox3DCollisionSource& Source) { return Source.Type == EPCGExBox3DSourceType::Staged; });
