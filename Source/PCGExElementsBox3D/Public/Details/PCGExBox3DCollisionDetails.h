@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Details/PCGExInputShorthandsDetails.h"
 
 #include "PCGExBox3DCollisionDetails.generated.h"
 
@@ -87,10 +88,17 @@ struct PCGEXELEMENTSBOX3D_API FPCGExBox3DCollisionSource
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, DisplayName="Attribute", EditCondition="Type == EPCGExBox3DSourceType::DynamicMesh", EditConditionHides))
 	FName DynamicMeshAttributeName = FName("DynamicMesh");
 
+	/** For points on the Colliders pin only: use the triangles of the mesh instead of its simple collision, which is often too coarse for small props. More precise, and slower with dense meshes. Triangles only stop what hits their front. Meshes without triangles keep their simple collision, and so do the points that are simulated: triangles cannot move. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(PCG_Overridable, EditCondition="AppliesTo != EPCGExBox3DSourceUse::Points && (Type == EPCGExBox3DSourceType::Staged || Type == EPCGExBox3DSourceType::MeshPath || Type == EPCGExBox3DSourceType::Actor)", EditConditionHides))
+	FPCGExInputShorthandSelectorBoolean UseComplexCollision = FPCGExInputShorthandSelectorBoolean(FName("UseComplexCollision"), false, false);
+
 	/** Attributes this source reads, by order of use. Only Staged can have several. */
 	TArray<FName, TInlineAllocator<2>> GetAttributeNames() const;
 
 	bool IsUsedFor(bool bColliders) const;
+
+	/** Whether this type of source has both kinds of collision to choose from. */
+	bool CanUseComplexCollision() const;
 };
 
 /** How each point finds its collision. */
