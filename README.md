@@ -1,5 +1,7 @@
 ![UE 5.8](https://img.shields.io/badge/UE-5.8-darkgreen)
-
+<p align="center">
+  <img width="320" alt="Logo_Centered" src="https://raw.githubusercontent.com/PCGEx/PCGExElementsBox3D/refs/heads/main/Resources/Box3d_Logo.png" />
+</p>
 <h1 align="center">PCGEx + Box3D</h1>
 
 <p align="center">
