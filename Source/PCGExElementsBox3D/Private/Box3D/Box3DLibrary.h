@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "HAL/Platform.h" // THIRD_PARTY_INCLUDES_START/END; also declares ::std for the forward at the bottom
+
 #include "Box3D/Box3DConfig.h"
 
 // Everything the Box3D headers include, so that none of it opens inside the namespace.
