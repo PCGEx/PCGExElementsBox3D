@@ -11,3 +11,10 @@
 #include "Box3D/Box3DConfig.h"
 
 UE_COMPILER_THIRD_PARTY_INCLUDES_START
+
+// Vendored Box3D stays out of MSVC code analysis (/analyze): the guard above only disables a few of its warnings.
+// Popped with the rest of the warning state by Box3DSourceEnd.h.
+#ifdef _PREFAST_
+#include <CodeAnalysis/Warnings.h>
+__pragma(warning(disable: ALL_CODE_ANALYSIS_WARNINGS))
+#endif
